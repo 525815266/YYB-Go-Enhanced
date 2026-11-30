@@ -119,6 +119,39 @@ func TestAccountProxyAPIParsesJSON2AndCascades(t *testing.T) {
 	}
 }
 
+func TestCustomProxyRegionWarningDoesNotRewriteExtractionURL(t *testing.T) {
+	app := newKeepAliveTestApp(t)
+	defer app.Close()
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "probe disabled in test", http.StatusProxyAuthRequired)
+	}))
+	defer proxy.Close()
+	supplier := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "area=370100" {
+			t.Errorf("extraction query = %q, want original area=370100", r.URL.RawQuery)
+		}
+		fmt.Fprintln(w, strings.TrimPrefix(proxy.URL, "http://"))
+	}))
+	defer supplier.Close()
+	for _, region := range []string{"all", "110000"} {
+		resp := apiRequest(t, app.Handler(), http.MethodPost, "/accounts/proxy/test", map[string]any{
+			"mode": "api", "api_url": supplier.URL + "?area=370100", "region_code": region,
+		})
+		var result struct {
+			Data struct {
+				Resolved      bool   `json:"resolved"`
+				RegionWarning string `json:"region_warning"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(resp.Body.Bytes(), &result); err != nil || resp.Code != http.StatusOK || !result.Data.Resolved {
+			t.Fatalf("proxy test for region %q: %d %s (%v)", region, resp.Code, resp.Body, err)
+		}
+		if got := result.Data.RegionWarning != ""; got != (region != "all") {
+			t.Fatalf("proxy test for region %q: warning present = %v", region, got)
+		}
+	}
+}
+
 func TestDynamicProxyLeaseAvoidsRepeatedExtraction(t *testing.T) {
 	t.Setenv("GIN_MODE", "test")
 	proxyCalls := 0

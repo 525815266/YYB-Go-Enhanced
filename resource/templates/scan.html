@@ -129,7 +129,8 @@
             </div>
             <div class="field proxy-wide" id="scanProxyAPIGroup" hidden>
               <label for="scanProxyAPI">代理提取 API</label>
-              <input class="input" id="scanProxyAPI" placeholder="https://example.com/get?province=山东&city=济南" autocomplete="off" spellcheck="false">
+              <input class="input" id="scanProxyAPI" placeholder="https://example.com/get?province=山东&city=济南" autocomplete="off" spellcheck="false" aria-describedby="scanProxyAPINote">
+              <small id="scanProxyAPINote">地区取决于链接中的供应商参数。账号保留动态代理设置时，后台会跳过自动保活。</small>
             </div>
 			<div class="field proxy-wide" id="scanProxyProfileGroup" hidden>
 			  <label for="scanProxyProfile">供应商配置</label>

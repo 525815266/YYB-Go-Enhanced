@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
@@ -229,6 +230,26 @@ func TestKeepAliveSkipsFreshAndBackoffAccounts(t *testing.T) {
 
 	if app.keepAliveShouldSkip(context.Background(), due, now.Add(2*time.Minute)) {
 		t.Fatal("elapsed retry window should not remain in keepalive backoff")
+	}
+}
+
+func TestShortProxyDoesNotScheduleDirectKeepAlive(t *testing.T) {
+	app := newKeepAliveTestApp(t)
+	defer app.Close()
+	now := time.Now()
+	acc := insertKeepAliveTestAccount(t, app, "proxy-scan", now.Add(-time.Minute))
+	handler := app.Handler()
+	for _, mode := range []string{"api", "direct"} {
+		resp := apiRequest(t, handler, http.MethodPut, "/accounts/proxy", map[string]any{
+			"ref": fmt.Sprint(acc.ID), "mode": mode, "api_url": "https://example.invalid/extract",
+			"protocol_proxy_mode": "direct",
+		})
+		if resp.Code != http.StatusOK {
+			t.Fatalf("save %s: %d %s", mode, resp.Code, resp.Body)
+		}
+		if skip := app.keepAliveShouldSkip(context.Background(), acc, now); skip != (mode == "api") {
+			t.Fatalf("keepalive skips mode %s = %v", mode, skip)
+		}
 	}
 }
 

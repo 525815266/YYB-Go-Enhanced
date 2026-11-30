@@ -121,7 +121,7 @@ func proxySettingPublic(setting *store.AccountProxySetting, account *store.Wecha
 
 func proxyWarning(dynamic bool) string {
 	if dynamic {
-		return "短效代理每次提取都会产生新的出口，无法稳定维持微信登录会话；后台自动保活已关闭。"
+		return "账号使用动态代理时，后台会跳过自动保活，扫码完成后也不会自动切换到服务器直连。"
 	}
 	return ""
 }
@@ -180,7 +180,7 @@ func (a *App) handleAccountProxyTest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
-	_, spec, err := a.normalizeAccountProxyInput(r.Context(), body)
+	normalizedBody, spec, err := a.normalizeAccountProxyInput(r.Context(), body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -200,6 +200,10 @@ func (a *App) handleAccountProxyTest(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		normalizedBody.ProviderProfileID = setting.ProviderProfileID
+		normalizedBody.RegionCode = setting.RegionCode
+		normalizedBody.RegionProvince = setting.RegionProvince
+		normalizedBody.RegionCity = setting.RegionCity
 	}
 	resolved, err := a.resolveProxySpec(r.Context(), spec)
 	if err != nil {
@@ -207,6 +211,10 @@ func (a *App) handleAccountProxyTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := map[string]any{"resolved": resolved != "", "proxy": proxysource.Mask(resolved)}
+	if spec.Mode == "api" && normalizedBody.ProviderProfileID == nil &&
+		((normalizedBody.RegionCode != "" && normalizedBody.RegionCode != "all") || normalizedBody.RegionProvince != "" || normalizedBody.RegionCity != "") {
+		result["region_warning"] = "自定义提取链接只读取 URL 内的地区参数。表单的省市选择仅适用于供应商配置档。"
+	}
 	if resolved != "" {
 		probe, probeErr := a.probeProxyExit(r.Context(), resolved)
 		if probeErr != nil {
