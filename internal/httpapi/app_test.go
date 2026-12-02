@@ -25,9 +25,20 @@ func TestRunsPageExposesAccountPushSettings(t *testing.T) {
 	if page.Code != http.StatusOK {
 		t.Fatalf("GET /runs?view=push status = %d", page.Code)
 	}
-	for _, marker := range []string{"当前账号独立推送", "配置推送", "Server酱", "PushPlus", "企业微信机器人", `initialView === "push"`} {
+	for _, marker := range []string{"当前账号独立推送", "配置推送", "Server酱", "PushPlus", "企业微信机器人", "Webhook", `initialView === "push"`} {
 		if !strings.Contains(page.Body.String(), marker) {
 			t.Fatalf("push settings marker %q missing from runs page", marker)
+		}
+	}
+
+	home := httptest.NewRecorder()
+	app.Handler().ServeHTTP(home, httptest.NewRequest(http.MethodGet, "/", nil))
+	if home.Code != http.StatusOK {
+		t.Fatalf("GET / status = %d", home.Code)
+	}
+	for _, marker := range []string{"accountLinkCreateAnotherBtn", "继续生成下一条"} {
+		if !strings.Contains(home.Body.String(), marker) {
+			t.Fatalf("home page marker %q missing from index page", marker)
 		}
 	}
 

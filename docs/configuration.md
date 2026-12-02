@@ -225,11 +225,19 @@ YYB_NOTIFY_TOPIC=
 YYB_NOTIFY_ACCOUNT_PUSH=true
 ```
 
-- `YYB_NOTIFY_CHANNEL`：`serverchan`（Server酱，支持 Server酱³ 的 `sctp` 开头 SendKey）、`pushplus` 或 `qywx`（企业微信群机器人 key）；留空关闭管理员渠道。设置了渠道却没有 token、或渠道名无效时启动报错。
+- `YYB_NOTIFY_CHANNEL`：`serverchan`（Server酱，支持 Server酱³ 的 `sctp` 开头 SendKey）、`pushplus`、`qywx`（企业微信群机器人 key）或 `webhook`（通用 `http://` / `https://` Webhook 地址）；留空关闭管理员渠道。设置了渠道却没有 token（或 `webhook` URL 格式无效）、或渠道名无效时启动报错。
 - `YYB_NOTIFY_TOPIC`：仅 PushPlus 群组编码使用。
-- `YYB_NOTIFY_ACCOUNT_PUSH`：默认 `true`，账号已在面板配置脚本推送渠道时，也推送到该账号自己的渠道，多用户部署可以通知到账号主人；设为 `false` 只推送到管理员渠道。令牌仍保存在面板环境变量中，仅在发送时读取。
+- `YYB_NOTIFY_ACCOUNT_PUSH`：默认 `true`，账号已在面板配置脚本推送渠道时，也推送到该账号自己的渠道，多用户部署可以通知到账号主人；设为 `false` 只推送到管理员渠道。令牌仍保存在面板环境变量中，仅在发送时读取。`/runs` 账号独立推送同样支持 `webhook`：地址保存在账号专属 `YYB_RUN_ACCOUNT_<id>_WEBHOOK_URL` 环境变量中，并向托管任务导出 `WEBHOOK_URL`、`WEBHOOK_METHOD='POST'`、`WEBHOOK_CONTENT_TYPE='application/json'`、`WEBHOOK_BODY='{"title":"$title","content":"$content"}'`；通过 `webhook` 发送掉线通知时以 JSON POST 提交 `{"title", "content", "text"}` 并接受 `2xx` 响应（若响应 JSON 包含非 `0` 的 `errcode`/`errno` 或非 `0`/`200` 的 `code` 仍视为拒收）。
 
 推送内容只含账号编号、备注 / 昵称、渠道、状态、时间和数字诊断码，不含 OpenID、凭据或 token。发送是异步的，不阻塞续期和协议请求；结果记录在“运行日志”的 `account.notified` / `account.notify_failed`。
+
+## 强制 IPv4 拨号（v0.3.15 起）
+
+```dotenv
+YYB_FORCE_IPV4=false
+```
+
+默认关闭（沿用系统 `tcp` 双栈协商）。在仅配置私有 IPv6 或 NAT64 网络不稳定的容器/云手机环境中，可将 `YYB_FORCE_IPV4` 设为 `true`（或 `1`、`yes`、`on`），使直连协议拨号（TCP / 代理握手底层拨号）、扫码/OAuth 直连 HTTP 客户端及动态代理提取优先使用 IPv4（`tcp4`）；目标主机为显式 IPv6 字面量时保持双栈拨号不受影响。
 
 ## 取码熔断（v0.2.59 起）
 

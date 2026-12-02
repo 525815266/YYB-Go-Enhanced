@@ -200,9 +200,13 @@ func NewApp(cfg Config) (*App, error) {
 	case cfg.NotifyChannel == "" || cfg.NotifyChannel == "none":
 		cfg.NotifyChannel = ""
 	case !validPushChannel(cfg.NotifyChannel):
-		return nil, errors.New("YYB_NOTIFY_CHANNEL must be serverchan, pushplus or qywx")
+		return nil, errors.New("YYB_NOTIFY_CHANNEL must be serverchan, pushplus, qywx or webhook")
 	case cfg.NotifyToken == "":
 		return nil, errors.New("YYB_NOTIFY_TOKEN is required when YYB_NOTIFY_CHANNEL is set")
+	case cfg.NotifyChannel == "webhook":
+		if _, err := validateWebhookURL(cfg.NotifyToken); err != nil {
+			return nil, errors.New("YYB_NOTIFY_TOKEN must be a valid http:// or https:// URL when YYB_NOTIFY_CHANNEL is webhook")
+		}
 	}
 	if cfg.ResourceRoot == "" {
 		cfg.ResourceRoot = filepath.Join(".", "resource")

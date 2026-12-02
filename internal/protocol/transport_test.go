@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -169,5 +170,57 @@ func TestHTTPConnectSendsBasicAuthentication(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDialNetworkForHostRespectsForceIPv4(t *testing.T) {
+	if got := dialNetworkForHost("shortcloud.weixin.com"); got != "tcp" {
+		t.Fatalf("default dialNetworkForHost() = %q, want tcp", got)
+	}
+
+	for _, falsy := range []string{"", "0", "false", "no", "off"} {
+		t.Setenv("YYB_FORCE_IPV4", falsy)
+		if got := dialNetworkForHost("shortcloud.weixin.com"); got != "tcp" {
+			t.Fatalf("YYB_FORCE_IPV4=%q dialNetworkForHost() = %q, want tcp", falsy, got)
+		}
+	}
+
+	for _, truthy := range []string{"1", "true", "yes", "on", "TRUE"} {
+		t.Setenv("YYB_FORCE_IPV4", truthy)
+		if got := dialNetworkForHost("shortcloud.weixin.com"); got != "tcp4" {
+			t.Fatalf("YYB_FORCE_IPV4=%q domain network = %q, want tcp4", truthy, got)
+		}
+		if got := dialNetworkForHost("127.0.0.1"); got != "tcp4" {
+			t.Fatalf("YYB_FORCE_IPV4=%q ipv4 network = %q, want tcp4", truthy, got)
+		}
+		for _, ipv6 := range []string{"::1", "[::1]", "fd00::1"} {
+			if got := dialNetworkForHost(ipv6); got != "tcp" {
+				t.Fatalf("YYB_FORCE_IPV4=%q ipv6 literal %q network = %q, want tcp", truthy, ipv6, got)
+			}
+		}
+	}
+}
+
+func TestNewHTTPTransportHonorsForceIPv4(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer server.Close()
+
+	t.Setenv("YYB_FORCE_IPV4", "true")
+	transport, err := NewHTTPTransport("", false)
+	if err != nil {
+		t.Fatalf("NewHTTPTransport() error = %v", err)
+	}
+	if transport.DialContext == nil {
+		t.Fatal("expected custom DialContext when YYB_FORCE_IPV4=true")
+	}
+	resp, err := (&http.Client{Transport: transport, Timeout: 2 * time.Second}).Get(server.URL)
+	if err != nil {
+		t.Fatalf("GET via forced IPv4 transport failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
 }

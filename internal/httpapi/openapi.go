@@ -833,14 +833,14 @@ func newOpenAPISpec() map[string]any {
 					"log_key": map[string]any{"type": "string"},
 				}),
 				"PushSetting": objectSchema([]string{"channel", "token_configured", "topic_configured"}, map[string]any{
-					"channel":          map[string]any{"type": "string", "enum": []string{"none", "serverchan", "pushplus", "qywx"}},
+					"channel":          map[string]any{"type": "string", "enum": []string{"none", "serverchan", "pushplus", "qywx", "webhook"}},
 					"token_configured": map[string]any{"type": "boolean"},
 					"topic_configured": map[string]any{"type": "boolean"},
 				}),
 				"PushSettingRequest": objectSchema([]string{"ref", "channel"}, map[string]any{
 					"ref":     map[string]any{"type": "string"},
-					"channel": map[string]any{"type": "string", "enum": []string{"none", "serverchan", "pushplus", "qywx"}},
-					"token":   map[string]any{"type": "string", "writeOnly": true, "description": "留空时保留已配置密钥。"},
+					"channel": map[string]any{"type": "string", "enum": []string{"none", "serverchan", "pushplus", "qywx", "webhook"}},
+					"token":   map[string]any{"type": "string", "writeOnly": true, "description": "留空时保留已配置密钥或 Webhook 地址。"},
 					"topic":   nullableStringSchema("PushPlus 群组编码。"),
 				}),
 			},

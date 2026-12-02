@@ -266,8 +266,11 @@ func (a *App) probeProxyExit(ctx context.Context, proxyValue string) (proxyExitP
 }
 
 func (a *App) resolveProxySpec(ctx context.Context, spec proxysource.Spec) (string, error) {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
+	transport, err := protocol.NewHTTPTransport("", false)
+	if err != nil {
+		transport = http.DefaultTransport.(*http.Transport).Clone()
+		transport.Proxy = nil
+	}
 	client := &http.Client{Timeout: a.cfg.RequestTimeout, Transport: transport}
 	return proxysource.Resolve(ctx, client, spec)
 }

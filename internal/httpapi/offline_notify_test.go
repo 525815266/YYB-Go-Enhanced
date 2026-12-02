@@ -42,14 +42,17 @@ func captureNotices(app *App) func() []sentNotice {
 
 func TestNotifyConfigValidation(t *testing.T) {
 	for _, tc := range []struct {
-		channel, token, wantChannel string
-		ok                          bool
+		channel, token, wantChannel, wantToken string
+		ok                                     bool
 	}{
-		{"", "", "", true},
-		{"none", "", "", true},
-		{" PushPlus ", " pp-token ", "pushplus", true},
-		{"serverchan", "", "", false},
-		{"telegram", "token", "", false},
+		{"", "", "", "", true},
+		{"none", "", "", "", true},
+		{" PushPlus ", " pp-token ", "pushplus", "pp-token", true},
+		{"webhook", "https://hooks.example.invalid/notify?token=abc", "webhook", "https://hooks.example.invalid/notify?token=abc", true},
+		{"webhook", "ftp://bad.example.invalid/hook", "", "", false},
+		{"webhook", "not-a-url", "", "", false},
+		{"serverchan", "", "", "", false},
+		{"telegram", "token", "", "", false},
 	} {
 		app, err := NewApp(Config{ResourceRoot: t.TempDir(), NotifyChannel: tc.channel, NotifyToken: tc.token})
 		if !tc.ok {
@@ -61,8 +64,8 @@ func TestNotifyConfigValidation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("channel %q: %v", tc.channel, err)
 		}
-		if app.cfg.NotifyChannel != tc.wantChannel || tc.ok && tc.wantChannel != "" && app.cfg.NotifyToken != "pp-token" {
-			t.Fatalf("effective channel = %q token trimmed = %t", app.cfg.NotifyChannel, app.cfg.NotifyToken == "pp-token")
+		if app.cfg.NotifyChannel != tc.wantChannel || (tc.wantChannel != "" && app.cfg.NotifyToken != tc.wantToken) {
+			t.Fatalf("effective channel = %q token = %q, want %q / %q", app.cfg.NotifyChannel, app.cfg.NotifyToken, tc.wantChannel, tc.wantToken)
 		}
 		_ = app.Close()
 	}
@@ -106,6 +109,15 @@ func TestPushRequestShapes(t *testing.T) {
 		t.Fatalf("qywx request = %v %v", req.URL, body)
 	}
 
+	req, err = newPushRequest(ctx, pushTarget{Channel: "webhook", Token: "https://hooks.example.invalid/notify"}, "t", "c")
+	if err != nil {
+		t.Fatalf("webhook request error = %v", err)
+	}
+	webhookBody := readJSON(req)
+	if req.Method != http.MethodPost || req.URL.String() != "https://hooks.example.invalid/notify" || webhookBody["title"] != "t" || webhookBody["content"] != "c" || webhookBody["text"] != "t\n\nc" {
+		t.Fatalf("webhook request = %s %v %v", req.Method, req.URL, webhookBody)
+	}
+
 	if _, err := newPushRequest(ctx, pushTarget{Channel: "unknown", Token: "x"}, "t", "c"); err == nil {
 		t.Fatal("unsupported channel accepted")
 	}
@@ -127,9 +139,52 @@ func TestPushAcceptedRequiresExplicitSuccess(t *testing.T) {
 		{"qywx", pushResponse{ErrCode: code(0)}, true},
 		{"qywx", pushResponse{ErrCode: code(93000)}, false},
 		{"qywx", pushResponse{}, false},
+		{"webhook", pushResponse{}, true},
+		{"webhook", pushResponse{Code: code(0)}, true},
+		{"webhook", pushResponse{Code: code(200)}, true},
+		{"webhook", pushResponse{ErrCode: code(0)}, true},
+		{"webhook", pushResponse{ErrCode: code(310000)}, false},
+		{"webhook", pushResponse{Errno: code(1)}, false},
+		{"webhook", pushResponse{Code: code(500)}, false},
 	} {
 		if got := pushAccepted(tc.channel, tc.resp); got != tc.want {
 			t.Fatalf("pushAccepted(%s, %+v) = %t, want %t", tc.channel, tc.resp, got, tc.want)
+		}
+	}
+}
+
+func TestPostPushWebhookResponsesAndSecretRedaction(t *testing.T) {
+	const secret = "WEBHOOK_SECRET_VALUE"
+	target := pushTarget{Channel: "webhook", Token: "https://hooks.example.invalid/send?token=" + secret}
+
+	for name, resp := range map[string]*http.Response{
+		"empty-204": {StatusCode: http.StatusNoContent, Body: io.NopCloser(strings.NewReader(""))},
+		"plain-ok":  {StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok"))},
+		"json-ok":   {StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"ok":true}`))},
+		"json-200":  {StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"code":200}`))},
+	} {
+		err := postPush(context.Background(), &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return resp, nil
+		})}, target, "t", "c")
+		if err != nil {
+			t.Fatalf("%s: unexpected error = %v", name, err)
+		}
+	}
+
+	for name, transport := range map[string]roundTripFunc{
+		"transport": func(req *http.Request) (*http.Response, error) {
+			return nil, &url.Error{Op: "Post", URL: req.URL.String(), Err: errors.New("dial failed")}
+		},
+		"status": func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 500, Body: io.NopCloser(strings.NewReader(secret))}, nil
+		},
+		"rejection": func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"errcode":1,"errmsg":"` + secret + `"}`))}, nil
+		},
+	} {
+		err := postPush(context.Background(), &http.Client{Transport: transport}, target, "t", "c")
+		if err == nil || strings.Contains(err.Error(), secret) {
+			t.Fatalf("%s: error = %v (must fail without leaking secret)", name, err)
 		}
 	}
 }

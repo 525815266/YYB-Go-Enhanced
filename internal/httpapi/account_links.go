@@ -31,6 +31,7 @@ const (
 	accountLinkUpdateDefaultTTL = 10 * time.Minute
 	accountLinkAddDefaultTTL    = 30 * time.Minute
 	accountLinkMaxTTL           = 7 * 24 * time.Hour
+	maxActiveAddLinks           = 50
 )
 
 const accountLinkCleanupInterval = 10 * time.Minute
@@ -227,13 +228,27 @@ func (a *App) handleAccountLinksAPI(w http.ResponseWriter, r *http.Request) {
 	for _, item := range active {
 		existing = append(existing, a.accountLinkManagementJSON(r, item))
 	}
-	if len(existing) > 0 {
+	if body.Kind == accountLinkKindUpdate && len(existing) > 0 {
 		writeRawJSON(w, http.StatusConflict, apiEnvelope{
 			Code: http.StatusConflict,
 			Msg:  "该账号已有未消费授权链接，请先使用或作废旧链接",
 			Data: map[string]any{
 				"code":           "active_link_exists",
 				"message":        "该账号已有未消费授权链接，请先使用或作废旧链接",
+				"existing":       existing,
+				"existing_count": len(existing),
+			},
+		})
+		return
+	}
+	if body.Kind == accountLinkKindAdd && len(existing) >= maxActiveAddLinks {
+		msg := fmt.Sprintf("未消费的新增链接已达上限（%d 条），请先使用或作废旧链接", maxActiveAddLinks)
+		writeRawJSON(w, http.StatusConflict, apiEnvelope{
+			Code: http.StatusConflict,
+			Msg:  msg,
+			Data: map[string]any{
+				"code":           "active_add_link_limit_reached",
+				"message":        msg,
 				"existing":       existing,
 				"existing_count": len(existing),
 			},
@@ -251,6 +266,7 @@ func (a *App) handleAccountLinksAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"id":                  link.ID,
 		"kind":                link.Kind,
 		"product":             product,
 		"url":                 a.accountLinkURL(r, rawToken),

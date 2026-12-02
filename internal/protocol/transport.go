@@ -10,10 +10,31 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 )
+
+func forceIPv4Enabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("YYB_FORCE_IPV4"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func dialNetworkForHost(host string) string {
+	if !forceIPv4Enabled() {
+		return "tcp"
+	}
+	ip := net.ParseIP(strings.Trim(strings.TrimSpace(host), "[]"))
+	if ip != nil && ip.To4() == nil {
+		return "tcp"
+	}
+	return "tcp4"
+}
 
 type tcpProxy struct {
 	Scheme   string
@@ -53,6 +74,16 @@ func NewHTTPTransport(proxyValue string, fallbackDirect bool) (*http.Transport, 
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	if proxy == nil {
+		if forceIPv4Enabled() {
+			dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+			transport.DialContext = func(ctx context.Context, _ string, address string) (net.Conn, error) {
+				network := "tcp4"
+				if host, _, splitErr := net.SplitHostPort(address); splitErr == nil {
+					network = dialNetworkForHost(host)
+				}
+				return dialer.DialContext(ctx, network, address)
+			}
+		}
 		return transport, nil
 	}
 	transport.DialContext = func(ctx context.Context, _ string, address string) (net.Conn, error) {
@@ -98,7 +129,7 @@ func dialDirect(ctx context.Context, host string, port int, timeout time.Duratio
 	if timeout > 0 {
 		d.Timeout = timeout
 	}
-	return d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	return d.DialContext(ctx, dialNetworkForHost(host), net.JoinHostPort(host, strconv.Itoa(port)))
 }
 
 func dialViaProxy(ctx context.Context, proxy *tcpProxy, targetHost string, targetPort int, timeout time.Duration) (net.Conn, error) {

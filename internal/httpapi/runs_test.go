@@ -605,3 +605,63 @@ func TestPushSecretStaysInQingLongEnvironment(t *testing.T) {
 		t.Fatalf("task_before does not reference account environment: %q", fake.taskBefores[len(fake.taskBefores)-1])
 	}
 }
+
+func TestPushWebhookStaysInQingLongEnvironmentAndExportsTaskVars(t *testing.T) {
+	fake, server := newFakeQingLong(t)
+	_, handler, ref := newRunsTestApp(t, server.URL)
+	_ = apiRequest(t, handler, http.MethodPut, "/api/qinglong/jobs/enable", map[string]any{
+		"ref": ref, "script_key": "MDHY.js", "enabled": true,
+	})
+
+	for _, bad := range []string{"not-a-url", "javascript:alert(1)", "ftp://example.invalid/hook"} {
+		badResp := apiRequest(t, handler, http.MethodPut, "/api/qinglong/push", map[string]any{
+			"ref": ref, "channel": "webhook", "token": bad,
+		})
+		if badResp.Code != http.StatusBadRequest {
+			t.Fatalf("invalid webhook %q status = %d body=%s, want 400", bad, badResp.Code, badResp.Body.String())
+		}
+	}
+
+	webhookSecretURL := "https://hooks.example.invalid/notify?token=WEBHOOK_SECRET_VALUE"
+	save := apiRequest(t, handler, http.MethodPut, "/api/qinglong/push", map[string]any{
+		"ref": ref, "channel": "webhook", "token": webhookSecretURL,
+	})
+	if save.Code != http.StatusOK {
+		t.Fatalf("save webhook push response = %d %s", save.Code, save.Body.String())
+	}
+	if strings.Contains(save.Body.String(), webhookSecretURL) || strings.Contains(save.Body.String(), "WEBHOOK_SECRET_VALUE") {
+		t.Fatalf("push response leaked webhook url: %s", save.Body.String())
+	}
+	if !strings.Contains(save.Body.String(), `"channel":"webhook"`) || !strings.Contains(save.Body.String(), `"token_configured":true`) {
+		t.Fatalf("push response missing webhook configured state: %s", save.Body.String())
+	}
+
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	wantEnvName := "YYB_RUN_ACCOUNT_" + ref + "_WEBHOOK_URL"
+	foundEnv := false
+	for _, env := range fake.envs {
+		if env.Name == wantEnvName && env.Value == webhookSecretURL {
+			foundEnv = true
+		}
+	}
+	if !foundEnv {
+		t.Fatalf("webhook url was not saved under %s: %+v", wantEnvName, fake.envs)
+	}
+	for _, taskBefore := range fake.taskBefores {
+		if strings.Contains(taskBefore, webhookSecretURL) || strings.Contains(taskBefore, "WEBHOOK_SECRET_VALUE") {
+			t.Fatalf("task_before leaked webhook url: %q", taskBefore)
+		}
+	}
+	lastTaskBefore := fake.taskBefores[len(fake.taskBefores)-1]
+	for _, expected := range []string{
+		`WEBHOOK_URL="${` + wantEnvName + `:-}"`,
+		`WEBHOOK_METHOD='POST'`,
+		`WEBHOOK_CONTENT_TYPE='application/json'`,
+		`WEBHOOK_BODY='{"title":"$title","content":"$content"}'`,
+	} {
+		if !strings.Contains(lastTaskBefore, expected) {
+			t.Fatalf("task_before missing %q: %q", expected, lastTaskBefore)
+		}
+	}
+}

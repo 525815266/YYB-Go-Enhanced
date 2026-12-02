@@ -151,7 +151,19 @@ func (a *App) accountPushTarget(ctx context.Context, accountID int64) (pushTarge
 }
 
 func validPushChannel(channel string) bool {
-	return channel == "serverchan" || channel == "pushplus" || channel == "qywx"
+	return channel == "serverchan" || channel == "pushplus" || channel == "qywx" || channel == "webhook"
+}
+
+func validateWebhookURL(raw string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n") {
+		return nil, errors.New("invalid webhook url")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return nil, errors.New("invalid webhook url")
+	}
+	return u, nil
 }
 
 func offlineMessage(acc *store.WechatAccount, status string, rejections []eventlog.Rejection, at time.Time) (string, string) {
@@ -219,6 +231,13 @@ func newPushRequest(ctx context.Context, target pushTarget, title, content strin
 	case "qywx":
 		body := map[string]any{"msgtype": "text", "text": map[string]string{"content": title + "\n\n" + content}}
 		return jsonPushRequest(ctx, "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key="+url.QueryEscape(target.Token), body)
+	case "webhook":
+		u, err := validateWebhookURL(target.Token)
+		if err != nil {
+			return nil, err
+		}
+		body := map[string]any{"title": title, "content": content, "text": title + "\n\n" + content}
+		return jsonPushRequest(ctx, u.String(), body)
 	}
 	return nil, errors.New("unsupported notify channel")
 }
@@ -249,6 +268,17 @@ func pushAccepted(channel string, r pushResponse) bool {
 		return r.Code != nil && *r.Code == 200
 	case "qywx":
 		return r.ErrCode != nil && *r.ErrCode == 0
+	case "webhook":
+		if r.ErrCode != nil && *r.ErrCode != 0 {
+			return false
+		}
+		if r.Errno != nil && *r.Errno != 0 {
+			return false
+		}
+		if r.Code != nil && *r.Code != 0 && *r.Code != 200 {
+			return false
+		}
+		return true
 	}
 	return false
 }
@@ -260,10 +290,11 @@ func postPush(ctx context.Context, client *http.Client, target pushTarget, title
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		// url.Error embeds the request URL, which carries the Server酱 and
-		// 企业微信 keys. Keep only the transport cause.
+		// url.Error embeds the request URL, which carries the Server酱,
+		// 企业微信 or Webhook secrets. Strip any nested url.Error wrappers
+		// and keep only the underlying transport cause.
 		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
+		for errors.As(err, &urlErr) {
 			err = urlErr.Err
 		}
 		return fmt.Errorf("send: %v", err)
@@ -272,6 +303,16 @@ func postPush(ctx context.Context, client *http.Client, target pushTarget, title
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	if target.Channel == "webhook" {
+		if len(bytes.TrimSpace(raw)) == 0 {
+			return nil
+		}
+		var parsed pushResponse
+		if json.Unmarshal(raw, &parsed) == nil && !pushAccepted(target.Channel, parsed) {
+			return errors.New("channel rejected the notice")
+		}
+		return nil
 	}
 	var parsed pushResponse
 	if json.Unmarshal(raw, &parsed) != nil || !pushAccepted(target.Channel, parsed) {
