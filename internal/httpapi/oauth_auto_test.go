@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"yyb_go/internal/eventlog"
 	"yyb_go/internal/oauth"
 	"yyb_go/internal/protocol"
 	"yyb_go/internal/store"
@@ -92,6 +93,26 @@ func TestPublicOAuthAutoExchangePassesBusinessRejectionThrough(t *testing.T) {
 	}
 	if refreshes != 0 {
 		t.Fatal("h5 rejection must not trigger credential refresh")
+	}
+}
+
+func TestPublicOAuthAutoExchangePreservesRetryAfter(t *testing.T) {
+	app := newKeepAliveTestApp(t)
+	defer app.Close()
+	acc := insertKeepAliveTestAccount(t, app, "oauth-cooldown", time.Now().Add(time.Hour))
+	const appID = "wxabec74192b99a2d6"
+	app.circuit.record(acc.ID, appID, eventlog.OpH5Code, circuitAppReject)
+	app.circuit.record(acc.ID, appID, eventlog.OpH5Code, circuitAppReject)
+	app.oauthH5Invoke = func(context.Context, *store.WechatAccount, string, map[string]any, string, bool) (map[string]any, error) {
+		t.Fatal("local hold-off reached the upstream")
+		return nil, nil
+	}
+	out := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/wx/oauth",
+		strings.NewReader(fmt.Sprintf(`{"ref":"%d","appid":"%s","redirect_uri":"https://biz.example/cb"}`, acc.ID, appID)))
+	app.handlePublicOAuth(out, request)
+	if out.Code != http.StatusTooManyRequests || out.Result().Header.Get("Retry-After") == "" {
+		t.Fatalf("local hold-off: status=%d Retry-After=%q", out.Code, out.Result().Header.Get("Retry-After"))
 	}
 }
 

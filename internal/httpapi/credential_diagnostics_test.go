@@ -129,6 +129,26 @@ func TestResponseDiagnosticsAreNotBusinessRejections(t *testing.T) {
 	}
 }
 
+func TestProtocolDiagnosticsPreserveTimeoutAlongsideRejection(t *testing.T) {
+	err := errors.Join(
+		&protocol.ManualAuthRejectedError{Code: -10},
+		&protocol.TimeoutStageError{Stage: "shortlink_exchange", Err: context.DeadlineExceeded},
+	)
+	out := httptest.NewRecorder()
+	writeProtocolCallError(out, err)
+	var response struct {
+		Data struct {
+			Timeout string               `json:"timeout_stage"`
+			Errors  []upstreamDiagnostic `json:"upstream_errors"`
+		} `json:"data"`
+	}
+	want := []upstreamDiagnostic{{Stage: "manual_auth", UpstreamCode: -10}}
+	if decode := json.Unmarshal(out.Body.Bytes(), &response); decode != nil || out.Code != 502 ||
+		response.Data.Timeout != "shortlink_exchange" || !reflect.DeepEqual(response.Data.Errors, want) {
+		t.Fatalf("combined diagnostics lost: %s", out.Body.String())
+	}
+}
+
 func TestTransferBusinessDiagnosticPreservesStage(t *testing.T) {
 	err := &protocol.LoginCodeRejectedError{Stage: "wx_login_transfer", Code: -12028}
 	want := []upstreamDiagnostic{{Stage: "wx_login_transfer", UpstreamCode: -12028}}

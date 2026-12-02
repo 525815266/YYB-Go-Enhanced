@@ -13,14 +13,14 @@ import (
 )
 
 const (
-	defaultCodeBurstLimit      = 10
-	defaultCodeBurstWindow     = 10 * time.Minute
-	codeBurstLimitSettingKey   = "code_burst_limit"
+	defaultCodeBurstLimit       = 10
+	defaultCodeBurstWindow      = 10 * time.Minute
+	codeBurstLimitSettingKey    = "code_burst_limit"
 	codeBurstWindowMSSettingKey = "code_burst_window_ms"
-	codeBurstMinWindow         = 10 * time.Second
-	codeBurstMaxWindow         = time.Hour
-	codeBurstMaxLimit          = 1000
-	codeBurstMaxTrackedKeys    = 4096
+	codeBurstMinWindow          = 10 * time.Second
+	codeBurstMaxWindow          = time.Hour
+	codeBurstMaxLimit           = 1000
+	codeBurstMaxTrackedKeys     = 4096
 )
 
 // codeBurstLimiter caps how many wx.login code requests a single (account, AppID)
@@ -95,6 +95,9 @@ func (b *codeBurstLimiter) checkAndRecord(accountID int64, appID string, now tim
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if now.IsZero() {
+		now = b.now()
+	}
 	limit, window = b.limit, b.window
 	if limit <= 0 {
 		return true, 0, limit, window, false
@@ -112,8 +115,8 @@ func (b *codeBurstLimiter) checkAndRecord(accountID int64, appID string, now tim
 	}
 	if len(kept) >= limit {
 		b.hits[key] = kept
-		oldest := kept[0]
-		retryAfter = oldest.Add(window).Sub(now)
+		// After lowering the limit, several admitted requests may need to expire.
+		retryAfter = kept[len(kept)-limit].Add(window).Sub(now)
 		if retryAfter < 0 {
 			retryAfter = 0
 		}
@@ -145,8 +148,7 @@ func (a *App) allowCodeBurst(w http.ResponseWriter, acc *store.WechatAccount, ap
 	if a == nil || a.codeBurst == nil || acc == nil {
 		return true
 	}
-	now := a.codeBurst.now()
-	ok, retryAfter, limit, window, shouldLog := a.codeBurst.checkAndRecord(acc.ID, appID, now)
+	ok, retryAfter, limit, window, shouldLog := a.codeBurst.checkAndRecord(acc.ID, appID, time.Time{})
 	if ok {
 		return true
 	}

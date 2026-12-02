@@ -200,6 +200,24 @@ func TestFleetExponentialDemotionAndReset(t *testing.T) {
 	}
 }
 
+func TestCodeBurstRetryAfterLoweringLimit(t *testing.T) {
+	lim := newCodeBurstLimiter(3, time.Minute)
+	start := time.Unix(1_700_000_000, 0)
+	const appID = "wx1111111111111111"
+	for _, elapsed := range []time.Duration{0, 5 * time.Second, 10 * time.Second} {
+		if ok, _ := lim.allow(1, appID, start.Add(elapsed)); !ok {
+			t.Fatalf("request at %s should be admitted", elapsed)
+		}
+	}
+	lim.configure(2, time.Minute)
+	if ok, retry := lim.allow(1, appID, start.Add(20*time.Second)); ok || retry != 45*time.Second {
+		t.Fatalf("lowered limit: allowed=%t, retry=%s; want false, 45s", ok, retry)
+	}
+	if ok, _ := lim.allow(1, appID, start.Add(65*time.Second)); !ok {
+		t.Fatal("request at the advertised retry time should be admitted")
+	}
+}
+
 func TestCodeBurstLimiterAndHTTP429(t *testing.T) {
 	lim := newCodeBurstLimiter(3, time.Minute)
 	t0 := time.Unix(1_700_000_000, 0)

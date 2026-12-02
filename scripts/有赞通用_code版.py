@@ -679,7 +679,13 @@ def remove_cached_token(cache_key: str) -> None:
         save_token_cache(cache)
 
 
-def cache_key_of(server: str, store: Dict[str, Any]) -> str:
+def cache_key_of(server: str, store: Dict[str, Any]) -> str | None:
+    if "@" in server:
+        _, ref = _yyb_parts(server)
+        ref = ref.strip()
+        # Numeric YYB IDs can be reassigned to a different account.
+        if not ref or re.fullmatch(r"[0-9]+", ref):
+            return None
     return f"{server}#{store.get('appId', '')}#{store.get('kdtId', '')}#{store.get('checkinId', '')}"
 
 
@@ -693,7 +699,7 @@ def login_with_cache(server: str, store: Dict[str, Any], proxies: Dict[str, str]
     label = store_label(store)
     cache_key = cache_key_of(server, store)
 
-    cache_cred = get_cached_token(cache_key)
+    cache_cred = get_cached_token(cache_key) if cache_key is not None else None
     if cache_cred:
         print(f"🔍 [缓存] [{label}] 验证 token")
         try:
@@ -724,7 +730,8 @@ def login_with_cache(server: str, store: Dict[str, Any], proxies: Dict[str, str]
         expire_time = datetime.fromtimestamp(time.time() + 24 * 3600).isoformat()
     elif not isinstance(expire_time, str):
         expire_time = datetime.fromtimestamp(expire_time / 1000).isoformat()
-    set_cached_token(cache_key, cred, expire_time)
+    if cache_key is not None:
+        set_cached_token(cache_key, cred, expire_time)
     return cred, raw_login
 
 
@@ -775,9 +782,10 @@ def do_sign(server: str, store: Dict[str, Any], cred: Dict[str, Any], proxies: D
         return "该微信号还没在这家店注册会员"
 
     print(f"❌ [签到] [{label}] 签到失败: {msg}")
-    if re.search(r"登录|token|session|access", msg, re.I):
+    cache_key = cache_key_of(server, store)
+    if cache_key is not None and re.search(r"登录|token|session|access", msg, re.I):
         print(f"⚠️ [缓存] [{label}] 登录态失效，清除本地缓存")
-        remove_cached_token(cache_key_of(server, store))
+        remove_cached_token(cache_key)
     return f"签到失败: {msg}"
 
 

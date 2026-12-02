@@ -109,30 +109,28 @@ func writeProtocolCallError(w http.ResponseWriter, err error) {
 		return
 	}
 	diagnostics := credentialDiagnostics(err)
-	if stage := responseFailureStage(err); stage != "" {
-		writeRawJSON(w, http.StatusBadGateway, apiEnvelope{
-			Code: http.StatusBadGateway,
-			Msg:  "call failed: " + err.Error(),
-			Data: map[string]any{"response_stage": stage, "upstream_errors": diagnostics, "request_rejected": false},
-		})
-		return
-	}
-	if len(diagnostics) == 0 {
-		if timeoutStage := timeoutFailureStage(err); timeoutStage != "" {
-			writeRawJSON(w, http.StatusBadGateway, apiEnvelope{
-				Code: http.StatusBadGateway,
-				Msg:  "call failed: " + err.Error(),
-				Data: map[string]any{"timeout_stage": timeoutStage, "request_rejected": false},
-			})
-			return
-		}
+	responseStage, timeoutStage := responseFailureStage(err), timeoutFailureStage(err)
+	if responseStage == "" && timeoutStage == "" && len(diagnostics) == 0 {
 		writeError(w, http.StatusBadGateway, "call failed: "+err.Error())
 		return
+	}
+	data := map[string]any{"request_rejected": false}
+	if responseStage != "" {
+		data["response_stage"] = responseStage
+	}
+	if timeoutStage != "" {
+		data["timeout_stage"] = timeoutStage
+	}
+	if responseStage != "" || len(diagnostics) > 0 {
+		data["upstream_errors"] = diagnostics
+	}
+	if responseStage == "" && len(diagnostics) > 0 {
+		data["request_rejected"] = protocol.IsApplicationRequestRejection(err) || protocol.IsBusinessResponseRejection(err)
 	}
 	writeRawJSON(w, http.StatusBadGateway, apiEnvelope{
 		Code: http.StatusBadGateway,
 		Msg:  "call failed: " + err.Error(),
-		Data: map[string]any{"upstream_errors": diagnostics, "request_rejected": protocol.IsApplicationRequestRejection(err) || protocol.IsBusinessResponseRejection(err)},
+		Data: data,
 	})
 }
 

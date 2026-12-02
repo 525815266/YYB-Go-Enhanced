@@ -158,6 +158,9 @@ func (a *App) oauthAutoExchange(w http.ResponseWriter, r *http.Request, acc *sto
 		// Keep the richer h5 error semantics (business rejections, deny
 		// lists, circuit states) untouched instead of flattening them.
 		w.Header().Set("Content-Type", "application/json")
+		if retryAfter := rec.Result().Header.Get("Retry-After"); retryAfter != "" {
+			w.Header().Set("Retry-After", retryAfter)
+		}
 		w.WriteHeader(rec.Code)
 		_, _ = w.Write(rec.Body.Bytes())
 		return
