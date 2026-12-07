@@ -1,6 +1,6 @@
 // Token-scoped endpoints only. Public links cannot invoke console fleet APIs.
 window.AccountLinkMulti = (() => {
-  let closed = false, finishing = false, api, setState, onFinish, cards = [], completed = new Map();
+  let closed = false, finishing = false, api, setState, onFinish, region, cards = [], completed = new Map();
   const $ = id => document.getElementById(id);
   const element = (tag, text, cls) => { const el = document.createElement(tag); if (text) el.textContent = text; if (cls) el.className = cls; return el; };
   function stop() {
@@ -30,7 +30,7 @@ window.AccountLinkMulti = (() => {
     const generation = card.generation;
     card.controller = new AbortController(); card.button.disabled = true; card.qr.textContent = '正在生成二维码…'; message(card, '请使用原微信扫码'); card.attempts = 0;
     try {
-      const result = await api('/qr', {method:'POST',body:JSON.stringify({product:card.product}),signal:card.controller.signal});
+      const result = await api('/qr', {method:'POST',body:JSON.stringify({product:card.product,region}),signal:card.controller.signal});
       if (closed || finishing || generation !== card.generation) {
         api(`/qr/${encodeURIComponent(result.session_id)}/cancel`, {method:'POST',body:'{}'}).catch(() => {}); return;
       }
@@ -100,7 +100,7 @@ window.AccountLinkMulti = (() => {
     await Promise.all(cards.filter(c => !c.saved).map(create));
   }
   function init(options) {
-    ({api,setState,onFinish} = options); const meta = options.meta;
+    ({api,setState,onFinish,region} = options); const meta = options.meta;
     completed = new Map((meta.completed_channels || []).map(c => [c.product,c.account_id])); closed = false;
     document.querySelector('.panel').classList.add('multi-link');
     document.querySelector('.scan-channel').classList.add('hidden'); $('qr').classList.add('hidden'); $('retry').classList.add('hidden');
@@ -124,8 +124,14 @@ window.AccountLinkMulti = (() => {
     footer.append(count,finish); host.append(toolbar,grid,footer);
     const change = async () => { toggle.disabled = true; select.disabled = true; try { await render(); } finally { toggle.disabled = closed; select.disabled = closed; } };
     toggle.onchange = change; select.onchange = change;
-    setState('请逐个确认各渠道授权，完成后关闭链接'); render();
+    setState('请逐个确认各渠道授权，完成后关闭链接');
     window.addEventListener('pagehide', stop, {once:true});
+    return render();
   }
-  return {init,stop};
+  function restart(nextRegion) {
+    if (closed || finishing || cards.some(card => card.saving)) return;
+    region = nextRegion;
+    return Promise.all(cards.filter(card => !card.saved).map(create));
+  }
+  return {init,stop,restart};
 })();

@@ -171,7 +171,7 @@ func newOpenAPISpec() map[string]any {
 					[]string{"account-links"},
 					"为一次性授权链接创建二维码",
 					[]map[string]any{pathStringParam("token", "随机不可逆 bearer token。")},
-					jsonOptionalRequestBody(objectSchema(nil, map[string]any{"product": map[string]any{"type": "string", "enum": []string{"appstore", "pcmgr", "gameassist"}, "description": "扫码渠道。多渠道链接按同一微信归组；单渠道更新切换需 confirm_switch。"}, "confirm_switch": map[string]any{"type": "boolean"}})),
+					jsonOptionalRequestBody(objectSchema(nil, map[string]any{"product": map[string]any{"type": "string", "enum": []string{"appstore", "pcmgr", "gameassist"}, "description": "扫码渠道。多渠道链接按同一微信归组；单渠道更新切换需 confirm_switch。"}, "confirm_switch": map[string]any{"type": "boolean"}, "region": refSchema("LinkScanRegion")})),
 					defaulted(map[string]any{"200": jsonResponse("二维码会话。", refSchema("QRCreateResponse"))}),
 				),
 			},
@@ -195,7 +195,13 @@ func newOpenAPISpec() map[string]any {
 			},
 			"/account-link/{token}/meta": map[string]any{
 				"get": openAPIOperation([]string{"account-links"}, "读取授权链接权限和已保存渠道", []map[string]any{pathStringParam("token", "授权链接令牌。")}, nil,
-					defaulted(map[string]any{"200": jsonResponse("渠道、有效期、allow_multi_channel 和 completed_channels；不返回凭据或 unionid。", freeFormObjectSchema("链接元数据。"))})),
+					defaulted(map[string]any{"200": jsonResponse("渠道、有效期、多渠道授权进度及 regional_proxy 可用性。", freeFormObjectSchema("链接元数据。"))})),
+			},
+			"/account-link/{token}/regions": map[string]any{
+				"get": openAPIOperation([]string{"account-links"}, "读取授权链接的省市选项", []map[string]any{pathStringParam("token", "授权链接令牌。"), queryStringParam("province", "指定六位省份编码时返回该省城市。", false)}, nil,
+					defaulted(map[string]any{"200": jsonResponse("可选地区。", arraySchema(objectSchema([]string{"code", "name"}, map[string]any{"code": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}})))})),
+				"post": openAPIOperation([]string{"account-links"}, "按访问者公网 IP 推荐省市", []map[string]any{pathStringParam("token", "授权链接令牌。")}, nil,
+					defaulted(map[string]any{"200": jsonResponse("可供扫码人确认或纠正的推荐地区。", refSchema("ProxyLocationResponse"))})),
 			},
 			"/account-link/{token}/finish": map[string]any{
 				"post": openAPIOperation([]string{"account-links"}, "结束多渠道授权并关闭链接", []map[string]any{pathStringParam("token", "授权链接令牌。")}, nil,
@@ -622,6 +628,7 @@ func newOpenAPISpec() map[string]any {
 					"remark": map[string]any{"type": "string", "maxLength": 80},
 				}),
 				"ProxySpec": objectSchema(nil, map[string]any{
+					"scan_only":             map[string]any{"type": "boolean", "description": "仅授权时使用代理，新账号保存为直连。"},
 					"protocol_proxy_mode":   map[string]any{"type": "string", "enum": []string{"account", "direct"}, "description": "新账号小程序调用出口，默认跟随账号连接模式；已有账号重扫保留原设置。"},
 					"product":               map[string]any{"type": "string", "enum": []string{"appstore", "pcmgr", "gameassist"}, "description": "扫码渠道；省略时使用个人或系统默认。"},
 					"mode":                  map[string]any{"type": "string", "enum": []string{"direct", "static", "api"}, "default": "direct"},
@@ -700,6 +707,10 @@ func newOpenAPISpec() map[string]any {
 				"ProxyLocationRequest": objectSchema(nil, map[string]any{
 					"latitude":  map[string]any{"type": "number", "format": "double", "minimum": -90, "maximum": 90},
 					"longitude": map[string]any{"type": "number", "format": "double", "minimum": -180, "maximum": 180},
+				}),
+				"LinkScanRegion": objectSchema([]string{"province_code", "city_code"}, map[string]any{
+					"province_code": map[string]any{"type": "string", "pattern": "^[0-9]{6}$"},
+					"city_code":     map[string]any{"type": "string", "pattern": "^[0-9]{6}$"},
 				}),
 				"ProxyLocationResponse": objectSchema([]string{"province", "source", "matched"}, map[string]any{
 					"province":      map[string]any{"type": "string", "example": "山东省"},

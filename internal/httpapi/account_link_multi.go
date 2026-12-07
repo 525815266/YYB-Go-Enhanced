@@ -24,6 +24,10 @@ func (a *App) confirmMultiAccountLinkQR(w http.ResponseWriter, r *http.Request, 
 	}
 	result, err := a.getLoginBufferWithRetry(r.Context(), login)
 	if err != nil {
+		if login.ProxyIn.ScanOnly {
+			writeError(w, 409, "buffer not ready: 地区代理授权尚未完成")
+			return
+		}
 		writeError(w, 409, "buffer not ready: "+err.Error())
 		return
 	}
@@ -215,7 +219,8 @@ func (a *App) confirmMultiAccountLinkQR(w http.ResponseWriter, r *http.Request, 
 	nick := pickNickname(info, result.Credentials.Nickname)
 	avatar := a.resolveAvatar(r.Context(), result.Credentials.OpenID, info)
 	acc, err := a.db.SaveAccountLinkScan(r.Context(), link, primary, target, product, result.Credentials.OpenID, result.LoginBuffer,
-		stringPtrMaybe(nick), stringPtrMaybe(avatar), info, result.Credentials.ToMapForScan(), claim, confirmed)
+		stringPtrMaybe(nick), stringPtrMaybe(avatar), info, result.Credentials.ToMapForScan(), claim,
+		store.AccountLinkScanOptions{ConfirmSameWechat: confirmed, ScanOnlyProxy: login.ProxyIn.ScanOnly})
 	if err != nil {
 		if claimedID > 0 {
 			_ = a.auth.RemoveAccountOwner(context.Background(), claimedID, *link.OwnerUserID)

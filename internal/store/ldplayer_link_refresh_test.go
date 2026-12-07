@@ -31,7 +31,7 @@ func TestLDPlayerConfirmedRescanReusesExpiredMemberID(t *testing.T) {
 	}
 	link, _ := db.CreateAccountLinkWithChannels(ctx, "test", "", "update", base.ID, nil, base.OpenID, time.Now().Add(time.Hour).Unix(), "appstore", false, true, &base.ID)
 	save := func(confirm bool) (*WechatAccount, error) {
-		return db.SaveAccountLinkScan(ctx, link, base, member, "ldplayer", "ldplayer:new-ticket", "fresh", nil, nil, nil, map[string]any{"provider": "ldplayer"}, nil, confirm)
+		return db.SaveAccountLinkScan(ctx, link, base, member, "ldplayer", "ldplayer:new-ticket", "fresh", nil, nil, nil, map[string]any{"provider": "ldplayer"}, nil, AccountLinkScanOptions{ConfirmSameWechat: confirm})
 	}
 	if _, err = save(false); !errors.Is(err, ErrAccountIdentityConflict) {
 		t.Fatal("changed ticket replaced without confirmation", err)

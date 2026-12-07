@@ -61,14 +61,18 @@ func (a *App) lookupProxyLocation(ctx context.Context, r *http.Request, body pro
 		}
 		return a.reverseGeocode(ctx, *body.Latitude, *body.Longitude)
 	}
-	ip := net.ParseIP(strings.TrimSpace(clientIP(r)))
-	lookupIP := ""
-	source := "server_public_ip"
-	if ip != nil && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsUnspecified() && !ip.IsLinkLocalUnicast() {
-		lookupIP = ip.String()
-		source = "client_public_ip"
+	if ip := publicLocationIP(r); ip != "" {
+		return a.lookupPublicIP(ctx, ip, "client_public_ip")
 	}
-	return a.lookupPublicIP(ctx, lookupIP, source)
+	return a.lookupPublicIP(ctx, "", "server_public_ip")
+}
+
+func publicLocationIP(r *http.Request) string {
+	ip := net.ParseIP(strings.TrimSpace(clientIP(r)))
+	if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return ""
+	}
+	return ip.String()
 }
 
 func (a *App) lookupPublicIP(ctx context.Context, ip, source string) (proxyLocation, error) {

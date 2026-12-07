@@ -18,7 +18,15 @@
     <p id="intro">这是一次性扫码授权链接，扫码账号不匹配时不会写入任何账号数据。</p>
     <div class="notice"><strong>仅限现场扫码</strong>请直接使用微信扫一扫完成授权，不要保存、转发或从相册识别二维码。刷新页面只会重新生成二维码，不会提前消耗授权链接。</div>
     <div class="scan-channel"><label for="scanProduct">扫码渠道</label><select id="scanProduct"><option value="appstore">YYB</option><option value="pcmgr">PCMgr</option><option value="gameassist">GameAssist</option></select><small id="channelHint">扫码成功后自动保存。</small></div>
-    <div class="qr" id="qr">正在生成二维码…</div>
+    <section class="scan-channel hidden" id="linkRegion" aria-label="扫码代理地区">
+      <small id="linkRegionStatus" role="status">正在按当前网络推荐省市。</small>
+      <label for="linkProvince">省份</label><select id="linkProvince"></select>
+      <label for="linkCity">城市</label><select id="linkCity"></select>
+      <small>地区代理仅用于本次授权。新增账号后续从服务器直连，已有账号保留原连接设置。</small>
+      <button class="btn" id="linkRegionApply" type="button" disabled>按所选城市生成二维码</button>
+      <button class="btn" id="linkRegionSkip" type="button">使用原连接设置</button>
+    </section>
+    <div class="qr" id="qr">正在校验链接…</div>
     <section id="linkMulti" class="hidden" aria-label="多渠道授权"></section>
     <div class="state" id="state" role="status">链接校验中</div>
     <div class="expiry" id="expiry"></div>
@@ -26,11 +34,12 @@
     <div class="hint" id="linkHint">请确认微信中登录的是要授权的账号。链接只能成功使用一次，并会在有效期结束后自动失效。</div>
   </main>
   <script src="/static/js/scan-channel.js?v=094"></script>
-<script src="/static/js/account-link-multi.js?v=0302"></script>
+  <script src="/static/js/account-link-multi.js?v=0316"></script>
+  <script src="/static/js/account-link-region.js?v=0316"></script>
   <script>
     const token=location.pathname.split('/').filter(Boolean).pop();
     const $=id=>document.getElementById(id);let sid='',timer=null,expiryTimer=null,pollBusy=false,linkExpiresAt=0,saveAttempts=0;
-	let generation=0,meta=null,selectedProduct='',confirmedProduct='',saving=false,completed=false;
+	let generation=0,meta=null,selectedProduct='',confirmedProduct='',saving=false,completed=false,scanRegion=null,started=false;
     $('scanProduct').replaceChildren(...scanChannels().map(channel=>{const option=document.createElement('option');option.value=channel.id;option.textContent=channel.name;return option;}));
     async function api(path,options={}){const response=await fetch(`/account-link/${encodeURIComponent(token)}${path}`,{cache:'no-store',...options,headers:{'Content-Type':'application/json',...(options.headers||{})}});const text=await response.text();let data;try{data=text?JSON.parse(text):null}catch{const error=new Error(`服务返回异常（HTTP ${response.status}）`);error.status=response.status;throw error}if(!response.ok){const error=new Error(data?.msg||'链接已失效或授权失败');error.status=response.status;error.data=data?.data;throw error}return data.data??data}
     function setState(text,kind=''){ $('state').textContent=text;$('state').className=`state ${kind}` }
@@ -53,7 +62,7 @@
       if(currentGeneration!==generation)return;
       $('retry').classList.add('hidden');$('qr').textContent='正在生成二维码…';setState('请使用微信扫码');
       try{
-        const data=await api('/qr',{method:'POST',body:JSON.stringify({product:selectedProduct,confirm_switch:confirmedProduct===selectedProduct})});
+        const data=await api('/qr',{method:'POST',body:JSON.stringify({product:selectedProduct,confirm_switch:confirmedProduct===selectedProduct,region:scanRegion})});
         if(currentGeneration!==generation){api(`/qr/${encodeURIComponent(data.session_id)}/cancel`,{method:'POST',body:'{}'}).catch(()=>{});return;}
         startExpiry(data.link_expires_at);sid=data.session_id;
         $('qr').innerHTML=`<img alt="仅限现场扫码，不要保存二维码" draggable="false" src="/account-link/${encodeURIComponent(token)}/qr/${encodeURIComponent(sid)}/image?t=${Date.now()}">`;
@@ -81,6 +90,7 @@
           const account=await api(`/qr/${encodeURIComponent(current)}/confirm`,{method:'POST',body:'{}'});
           if(current!==sid||currentGeneration!==generation)return;
           saveAttempts=0;sid='';completed=true;stopExpiry();$('expiry').textContent='授权链接已消费';$('expiry').className='expiry state ok';$('qr').textContent='✓';
+          $('linkRegion').classList.add('hidden');
           setState(`授权完成：账号 ID ${account.id}，请关闭此标签页`,'ok');
           $('intro').textContent=account.warning||'本次授权已完成，链接已经失效。请直接关闭此标签页。';
           if(account.warning)$('intro').style.color='#9a5900';
@@ -113,10 +123,31 @@
         renderChannelHint();await create();
       }finally{$('scanProduct').disabled=completed;}
     });
+    async function startAuthorization(region){
+      if(completed||saving||linkExpiresAt<=Date.now()/1000)return;
+      if(started && meta.allow_multi_channel){
+        await AccountLinkMulti.restart(region);
+        return;
+      }
+      scanRegion=region;
+      if(started){await create();return;}
+      started=true;
+      if(meta.allow_multi_channel){
+        await AccountLinkMulti.init({api,meta,region,setState,onFinish:()=>{stopExpiry();$('linkRegion').classList.add('hidden');$('expiry').textContent='授权链接已关闭';}});
+        return;
+      }
+      $('scanProduct').disabled=false;
+      await create();
+    }
     api('/meta').then(data=>{
-      if(data.allow_multi_channel){startExpiry(data.expires_at);AccountLinkMulti.init({api,meta:data,setState,onFinish:()=>{stopExpiry();$('expiry').textContent='授权链接已关闭';}});return;}
       meta=data;selectedProduct=data.product;confirmedProduct=data.switch_confirmed?data.product:'';
-      $('scanProduct').value=selectedProduct;startExpiry(data.expires_at);renderChannelHint();create();
+      $('scanProduct').value=selectedProduct;startExpiry(data.expires_at);renderChannelHint();
+      if(data.regional_proxy && window.AccountLinkRegion){
+        $('scanProduct').disabled=true;
+        $('qr').textContent='确认地区后生成二维码';
+        setState('请选择本次授权的连接设置');
+        AccountLinkRegion.init(api,startAuthorization);
+      }else{return startAuthorization(null);}
     }).catch(error=>{$('qr').textContent='链接不可用';setState(error.message,'error');$('scanProduct').disabled=true;});
   </script>
 </body>

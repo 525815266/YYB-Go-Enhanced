@@ -19,6 +19,7 @@ import (
 )
 
 type accountProxyIn struct {
+	ScanOnly            bool    `json:"scan_only"`
 	Product             string  `json:"product"`
 	Ref                 string  `json:"ref"`
 	Mode                string  `json:"mode"`
@@ -390,6 +391,10 @@ func (a *App) accountExistsBeforeScan(ctx context.Context, openID string) (bool,
 func (a *App) saveNewAccountProxy(ctx context.Context, accountID int64, existed bool, body accountProxyIn, normalized proxysource.Spec) error {
 	if existed {
 		return nil
+	}
+	if body.ScanOnly {
+		body = accountProxyIn{}
+		normalized = proxysource.Spec{Mode: "direct", ProxyType: "http"}
 	}
 	_, err := a.saveAccountProxyInput(ctx, accountID, body, normalized)
 	return err

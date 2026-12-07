@@ -35,7 +35,16 @@ func (db *DB) AccountLinkScans(ctx context.Context, id int64) ([]AccountLinkScan
 // snapshots prevent that verification from racing an account replacement.
 // claim runs before commit because the ownership store can be a separate DB.
 // The caller compensates a newly created claim if this transaction fails.
-func (db *DB) SaveAccountLinkScan(ctx context.Context, link *AccountLink, primary, target *WechatAccount, product, openID, buffer string, nickname, avatar *string, info, creds map[string]any, claim func(int64, bool) error, confirmSameWechat ...bool) (*WechatAccount, error) {
+type AccountLinkScanOptions struct {
+	ConfirmSameWechat bool
+	ScanOnlyProxy     bool
+}
+
+func (db *DB) SaveAccountLinkScan(ctx context.Context, link *AccountLink, primary, target *WechatAccount, product, openID, buffer string, nickname, avatar *string, info, creds map[string]any, claim func(int64, bool) error, options ...AccountLinkScanOptions) (*WechatAccount, error) {
+	var opts AccountLinkScanOptions
+	if len(options) > 0 {
+		opts = options[0]
+	}
 	if link == nil || !link.AllowMultiChannel || openID == "" || buffer == "" {
 		return nil, ErrAccountLinkChanged
 	}
@@ -113,7 +122,7 @@ AND allow_multi_channel=1 AND used_at IS NULL AND revoked_at IS NULL AND expires
 		if err != nil {
 			return nil, err
 		}
-		replaceTicket := len(confirmSameWechat) > 0 && confirmSameWechat[0] && product == "ldplayer" && current.ScanProduct() == "ldplayer" &&
+		replaceTicket := opts.ConfirmSameWechat && product == "ldplayer" && current.ScanProduct() == "ldplayer" &&
 			strings.HasPrefix(current.OpenID, "ldplayer:") && strings.HasPrefix(openID, "ldplayer:")
 		if !current.SameAuthorization(target) || current.OpenID != openID && !replaceTicket || primary == nil ||
 			(current.ID != primary.ID && (current.FleetPrimaryID == nil || *current.FleetPrimaryID != primary.ID)) {
@@ -151,11 +160,16 @@ VALUES(?,?,?,?,?,?,?,?,'alive',?,?)`, id, openID, buffer, credJSON, nullableStri
 		if err != nil {
 			return nil, err
 		}
-		// Missing settings mean direct access, just as for the source account.
-		_, err = tx.ExecContext(ctx, `INSERT INTO account_proxy_settings(account_id,mode,proxy_type,static_proxy,api_url,provider_profile_id,
+		if opts.ScanOnlyProxy {
+			_, err = tx.ExecContext(ctx, `INSERT INTO account_proxy_settings(account_id,mode,proxy_type,static_proxy,api_url,
+region_code,region_province,region_city,refresh_ahead_seconds,protocol_proxy_mode,created_at,updated_at)
+VALUES(?,'direct','http','','','','','',?,'account',?,?)`, id, DefaultProxyRefreshAheadSeconds, now, now)
+		} else {
+			_, err = tx.ExecContext(ctx, `INSERT INTO account_proxy_settings(account_id,mode,proxy_type,static_proxy,api_url,provider_profile_id,
 region_code,region_province,region_city,refresh_ahead_seconds,protocol_proxy_mode,created_at,updated_at)
 SELECT ?,mode,proxy_type,static_proxy,api_url,provider_profile_id,region_code,region_province,region_city,refresh_ahead_seconds,protocol_proxy_mode,?,?
 FROM account_proxy_settings WHERE account_id=?`, id, now, now, link.AccountID)
+		}
 		if err != nil {
 			return nil, err
 		}

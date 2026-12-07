@@ -144,6 +144,10 @@
 			  <label for="scanCity">城市</label>
 			  <select class="input" id="scanCity"><option value="">全国</option></select>
 			</div>
+            <div class="field proxy-wide" id="scanOnlyGroup" hidden>
+              <label><input type="checkbox" id="scanOnly"> 仅本次授权使用代理</label>
+              <small>新账号保存为服务器直连。已有账号继续使用原连接设置。</small>
+            </div>
           </div>
           <div class="actions">
             <button class="btn" id="scanLocationBtn" type="button">推荐代理地区</button>
@@ -226,24 +230,56 @@
     let sid = null, account = null, pollTimer = null, countdownTimer = null, seconds = 0, pollBusy = false;
 	let qrGeneration=0;
     let quickConfig = null, quickPort = null, quickProfile = null, quickBusy = false;
-	let proxyProfiles = [], proxyCities = new Map(), pendingLocation = null;
+	let proxyProfiles = [], proxyCities = new Map(), pendingLocation = null, appliedProxy = {mode:'direct'}, scanStarted = false;
     function applyAuthModeUI(){ const description=$('authMethodDescription'),switcher=$('modeSwitch'),note=$('qrModeNote'); if(PC_LOGIN_ENABLED){ description.textContent='可选择本机微信确认或手机扫码'; note.hidden=true; }else{ description.textContent='当前仅支持手机扫码授权'; switcher.hidden=true; note.hidden=false; $('quickModeBtn').hidden=true; $('quickPane').hidden=true; $('qrModeBtn').setAttribute('aria-selected','true'); } }
     async function api(method,url,body) { const options={method,headers:{"Content-Type":"application/json"}}; if(body!==undefined) options.body=JSON.stringify(body); const response=await fetch(url,options); const text=await response.text(); let payload=null; try{payload=text?JSON.parse(text):null}catch{payload=text} const envelope=payload&&typeof payload==="object"&&!Array.isArray(payload)&&"code" in payload&&"data" in payload; if(!response.ok||(envelope&&payload.code!==0)){const error=new Error(envelope?payload.msg:`HTTP ${response.status}`);error.status=response.status;throw error;} return envelope?payload.data:payload; }
     function stopTimers(){ if(pollTimer) clearInterval(pollTimer); if(countdownTimer) clearInterval(countdownTimer); pollTimer=countdownTimer=null; }
-	function proxyPayload(product){ const mode=$('scanProxyMode').value,profileMode=mode==="profile",province=$('scanProvince'),city=$('scanCity').value; return {product:product||$('scanProduct').value,mode:profileMode?"api":mode,proxy_type:$('scanProxyType').value,static_proxy:$('scanStaticProxy').value.trim(),api_url:$('scanProxyAPI').value.trim(),provider_profile_id:profileMode&&$('scanProxyProfile').value?Number($('scanProxyProfile').value):null,region_code:profileMode?(city||province.value):"",region_province:profileMode&&province.value!=="all"?province.options[province.selectedIndex]?.text||"":"",region_city:profileMode&&city?$('scanCity').options[$('scanCity').selectedIndex]?.text||"":"",refresh_ahead_minutes:5}; }
+	function formProxyPayload(){ const mode=$('scanProxyMode').value,profileMode=mode==="profile",province=$('scanProvince'),city=$('scanCity').value; return {mode:profileMode?"api":mode,proxy_type:$('scanProxyType').value,static_proxy:$('scanStaticProxy').value.trim(),api_url:$('scanProxyAPI').value.trim(),provider_profile_id:profileMode&&$('scanProxyProfile').value?Number($('scanProxyProfile').value):null,region_code:profileMode?(city||province.value):"",region_province:profileMode&&province.value!=="all"?province.options[province.selectedIndex]?.text||"":"",region_city:profileMode&&city?$('scanCity').options[$('scanCity').selectedIndex]?.text||"":"",refresh_ahead_minutes:5,scan_only:mode!=="direct"&&$('scanOnly').checked}; }
+	function proxyPayload(product){ return {...appliedProxy,product:product||$('scanProduct').value}; }
 	function proxyChoiceLabel(){const mode=$('scanProxyMode').value;if(mode==="direct")return "直连";if(mode==="static")return "静态代理";if(mode==="api")return "自定义动态 API";const profile=$('scanProxyProfile').options[$('scanProxyProfile').selectedIndex]?.text||"供应商配置",region=$('scanCity').value?$('scanCity').options[$('scanCity').selectedIndex]?.text:$('scanProvince').options[$('scanProvince').selectedIndex]?.text||"全国";return `${profile} · ${region}`;}
-	function showProxyChoice(){ $('scanProxyMessage').textContent=`新账号将使用：${proxyChoiceLabel()}。已有账号重扫时保留原代理。`; }
+	function showProxyChoice(){ $('scanOnlyGroup').hidden=$('scanProxyMode').value==='direct'; const scanOnly=!$('scanOnlyGroup').hidden&&$('scanOnly').checked; $('scanProxyMessage').textContent=scanOnly?`本次授权使用 ${proxyChoiceLabel()}，新账号后续直连。`:`新账号将使用：${proxyChoiceLabel()}。已有账号重扫时保留原代理。`; }
 	function toggleProxyFields(){ const mode=$('scanProxyMode').value; $('scanStaticProxyGroup').hidden=mode!=="static"; $('scanProxyAPIGroup').hidden=mode!=="api"; $('scanProxyProfileGroup').hidden=mode!=="profile"; $('scanProvinceGroup').hidden=mode!=="profile"; $('scanCityGroup').hidden=mode!=="profile"; $('scanProxyType').disabled=mode==="direct"||mode==="profile";showProxyChoice(); }
-	async function loadScanCities(province){ if(!province||province==="all"){$('scanCity').innerHTML='<option value="">全国</option>';showProxyChoice();return;} let cities=proxyCities.get(province);if(!cities){cities=await api("GET",`/api/proxy-profiles/areas/cities?province=${encodeURIComponent(province)}`);proxyCities.set(province,cities)}$('scanCity').innerHTML='<option value="">全省</option>'+cities.map(area=>`<option value="${area.code}">${area.name}</option>`).join('');showProxyChoice(); }
-	async function initializeProxyOptions(){ try{const [profiles,provinces]=await Promise.all([api("GET","/api/proxy-profiles"),api("GET","/api/proxy-profiles/areas/provinces")]);proxyProfiles=profiles;$('scanProxyProfile').innerHTML=profiles.map(profile=>`<option value="${profile.id}">${profile.name} · ${profile.provider==="juliang"?"巨量":"品赞"}</option>`).join('')||'<option value="">请先在代理设置中添加配置</option>';$('scanProvince').innerHTML=provinces.map(area=>`<option value="${area.code}">${area.name}</option>`).join('');}catch(error){$('scanProxyMessage').textContent=`供应商配置读取失败：${error.message}`;} }
+	async function loadScanCities(province){
+		const select=$('scanCity');
+		select.replaceChildren(new Option(province&&province!=='all'?'正在读取城市':'全国',''));
+		if(province&&province!=='all'){
+			let cities=proxyCities.get(province);
+			if(!cities){cities=await api("GET",`/api/proxy-profiles/areas/cities?province=${encodeURIComponent(province)}`);proxyCities.set(province,cities);}
+			if($('scanProvince').value!==province)return;
+			select.replaceChildren(new Option('全省',''),...cities.map(area=>new Option(area.name,area.code)));
+		}
+		showProxyChoice();
+	}
+	async function initializeProxyOptions(){
+		try{
+			proxyProfiles=await api("GET","/api/proxy-profiles");
+			$('scanProxyProfile').replaceChildren(...proxyProfiles.map(profile=>new Option(`${profile.name} · ${profile.provider==='juliang'?'巨量':profile.provider==='static'?'静态':'品赞'}`,profile.id)));
+			if(!proxyProfiles.length)return;
+			const provinces=await api("GET","/api/proxy-profiles/areas/provinces");
+			$('scanProvince').replaceChildren(new Option('全国','all'),...provinces.filter(area=>area.code!=='all').map(area=>new Option(area.name,area.code)));
+		}catch(error){$('scanProxyMessage').textContent=`供应商配置读取失败：${error.message}`;}
+	}
 	function locationSourceLabel(source){return source==="browser_geolocation"?"手机定位":source==="client_public_ip"?"当前设备公网 IP":"飞牛公网出口";}
 	function hideLocationSuggestion(){pendingLocation=null;$('scanLocationSuggestion').hidden=true;}
 	async function requestBrowserLocation(){return new Promise((resolve,reject)=>navigator.geolocation.getCurrentPosition(position=>resolve({latitude:position.coords.latitude,longitude:position.coords.longitude}),reject,{enableHighAccuracy:true,timeout:8000,maximumAge:300000}));}
-	async function recommendLocation(){const button=$('scanLocationBtn');button.disabled=true;$('scanProxyMessage').textContent="正在定位并匹配代理地区";try{let coordinates={};if(window.isSecureContext&&navigator.geolocation){try{coordinates=await requestBrowserLocation();}catch{coordinates={};}}pendingLocation=await api("POST","/api/proxy-location/recommend",coordinates);const place=[pendingLocation.province,pendingLocation.city].filter(Boolean).join(" · ");$('scanLocationTitle').textContent=`推荐：${place}`;$('scanLocationDetail').textContent=`来源：${locationSourceLabel(pendingLocation.source)}。采用后仍需点击“应用到授权”。`;$('scanLocationSuggestion').hidden=false;$('scanProxyMessage').textContent="推荐结果尚未应用，当前代理配置保持不变";}catch(error){hideLocationSuggestion();$('scanProxyMessage').textContent=`地区推荐失败：${error.message}`;}finally{button.disabled=false;}}
+	async function recommendLocation(useGPS=true){const button=$('scanLocationBtn');button.disabled=true;$('scanProxyMessage').textContent="正在定位并匹配代理地区";try{let coordinates={};if(useGPS&&window.isSecureContext&&navigator.geolocation){try{coordinates=await requestBrowserLocation();}catch{coordinates={};}}pendingLocation=await api("POST","/api/proxy-location/recommend",coordinates);const place=[pendingLocation.province,pendingLocation.city].filter(Boolean).join(" · ");$('scanLocationTitle').textContent=`推荐：${place}`;$('scanLocationDetail').textContent=`来源：${locationSourceLabel(pendingLocation.source)}。可以先修正省市，再应用到授权。`;$('scanLocationSuggestion').hidden=false;$('scanProxyMessage').textContent="请选择代理和城市后应用到授权";}catch(error){hideLocationSuggestion();$('scanProxyMessage').textContent=`地区推荐失败，可手动选择：${error.message}`;}finally{button.disabled=false;}}
 	async function useRecommendedLocation(){if(!pendingLocation)return;if(!proxyProfiles.length){$('scanProxyMessage').textContent="请先在代理设置中添加品赞或巨量配置";return;}$('scanProxyMode').value="profile";toggleProxyFields();$('scanProvince').value=pendingLocation.province_code;if($('scanProvince').value!==pendingLocation.province_code){$('scanProxyMessage').textContent=`省份 ${pendingLocation.province} 不在当前代理地区列表中`;return;}await loadScanCities(pendingLocation.province_code);$('scanCity').value=pendingLocation.city_code||"";const place=[pendingLocation.province,pendingLocation.city].filter(Boolean).join(" · ");hideLocationSuggestion();$('scanProxyMessage').textContent=`已预填 ${place}，点击“应用到授权”后生效`;}
 	function normalizeLocationName(value){return String(value||"").replace(/壮族自治区|回族自治区|维吾尔自治区|特别行政区|自治区|省|市/g,"").trim().toLowerCase();}
-    async function testProxy(){ const button=$('scanProxyTestBtn'); button.disabled=true; $('scanProxyMessage').textContent="正在提取并校验代理"; try{const payload=proxyPayload(),result=await api("POST","/accounts/proxy/test",payload);if(!result.resolved){$('scanProxyMessage').textContent="直连模式无需代理";return;}const exit=[result.exit_region,result.exit_city].filter(Boolean).join(" · ");const requested=[payload.region_province,payload.region_city].filter(Boolean).join(" · ");const cityMatches=!payload.region_city||normalizeLocationName(result.exit_city)===normalizeLocationName(payload.region_city);const regionMatches=!payload.region_province||normalizeLocationName(result.exit_region)===normalizeLocationName(payload.region_province);$('scanProxyMessage').textContent=exit?`代理解析成功：${result.proxy}；实际出口：${exit}${requested&&(!cityMatches||!regionMatches)?`，与目标 ${requested} 不一致，请勿直接应用`:""}`:`代理解析成功：${result.proxy}${result.probe_error?`；${result.probe_error}`:""}`;}catch(error){$('scanProxyMessage').textContent=`代理测试失败：${error.message}`;}finally{button.disabled=false;} }
-    function applyProxy(){ stopTimers(); sid=null; quickConfig=null; quickPort=null; quickProfile=null; $('scanProxyMessage').textContent="代理配置已应用到新的授权会话"; if(window.ScanMulti&&ScanMulti.active()){ScanMulti.restart();return;} const quick=$('quickModeBtn').getAttribute('aria-selected')==='true'; if(quick)detectQuickLogin();else newQR(); }
+    async function testProxy(){ const button=$('scanProxyTestBtn'); button.disabled=true; $('scanProxyMessage').textContent="正在提取并校验代理"; try{const payload=formProxyPayload(),result=await api("POST","/accounts/proxy/test",payload);if(!result.resolved){$('scanProxyMessage').textContent="直连模式无需代理";return;}const exit=[result.exit_region,result.exit_city].filter(Boolean).join(" · ");const requested=[payload.region_province,payload.region_city].filter(Boolean).join(" · ");const cityMatches=!payload.region_city||normalizeLocationName(result.exit_city)===normalizeLocationName(payload.region_city);const regionMatches=!payload.region_province||normalizeLocationName(result.exit_region)===normalizeLocationName(payload.region_province);$('scanProxyMessage').textContent=exit?`代理解析成功：${result.proxy}；实际出口：${exit}${requested&&(!cityMatches||!regionMatches)?`，与目标 ${requested} 不一致，请勿直接应用`:""}`:`代理解析成功：${result.proxy}${result.probe_error?`；${result.probe_error}`:""}`;}catch(error){$('scanProxyMessage').textContent=`代理测试失败：${error.message}`;}finally{button.disabled=false;} }
+    function applyProxy(){
+      const next=formProxyPayload();
+      if($('scanProxyMode').value==='profile'&&!next.provider_profile_id){$('scanProxyMessage').textContent='请选择供应商配置';return;}
+      if(!scanStarted&&next.provider_profile_id&&next.scan_only&&!next.region_city&&proxyProfiles.some(p=>p.id===next.provider_profile_id&&p.provider!=='static')){
+        $('scanProxyMessage').textContent='请先选择城市，或选择直连后继续。';return;
+      }
+      appliedProxy=next;
+      stopTimers();quickConfig=null;quickPort=null;quickProfile=null;
+      $('scanProxyMessage').textContent='代理配置已应用到新的授权会话';
+      if(!scanStarted){bootScan();return;}
+      if(window.ScanMulti&&ScanMulti.active()){ScanMulti.restart();return;}
+      if($('qrModeBtn').getAttribute('aria-selected')==='true'){newQR();return;}
+      showMode("qr");
+    }
     function setStatus(text,type="pending"){ $("status").textContent=text; $("status").className=`status ${type}`; }
     function setQRWaiting(label="等待手机确认授权"){ const wrap=$("qrWrap"); wrap.classList.add("waiting-confirm"); wrap.dataset.waitingLabel=label; }
     function clearQRWaiting(){ const wrap=$("qrWrap"); wrap.classList.remove("waiting-confirm"); delete wrap.dataset.waitingLabel; }
@@ -285,15 +321,33 @@
 		$('authMethodDescription').textContent=quick?'可选择本机微信确认或手机扫码':'请用手机微信扫一扫完成授权';
 		$('qrModeNote').hidden=true;
 	}
-	$('scanProduct').addEventListener('change',async()=>{await stopSingle();channelMode();$('quickPane').hidden=true;$('qrPane').hidden=false;newQR();});
+	$('scanProduct').addEventListener('change',async()=>{if(!scanStarted)return;await stopSingle();channelMode();$('quickPane').hidden=true;$('qrPane').hidden=false;newQR();});
 	function fillChannelOptions(){const select=$('scanProduct'),current=select.value;select.replaceChildren(...scanChannels().map(channel=>{const option=document.createElement('option');option.value=channel.id;option.textContent=channel.name;return option;}));if([...select.options].some(option=>option.value===current))select.value=current;}
 	async function stopSingle(){qrGeneration+=1;stopTimers();quickConfig=null;quickPort=null;quickProfile=null;await retireQR();}
-	function startSingle(){channelMode();showMode(PC_LOGIN_ENABLED&&['appstore','qbbrowser'].includes($('scanProduct').value)?'quick':'qr');}
+	function startSingle(){channelMode();showMode(appliedProxy.mode==='direct'&&PC_LOGIN_ENABLED&&['appstore','qbbrowser'].includes($('scanProduct').value)?'quick':'qr');}
+	function bootScan(){
+		if(scanStarted)return;
+		scanStarted=true;
+		$('refreshBtn').disabled=false;
+		if(window.ScanMulti)return ScanMulti.init({api,proxyPayload,showAccount,stopSingle,startSingle});
+		startSingle();
+	}
+	$('scanOnly').addEventListener('change',showProxyChoice);
 	loadScanChannels().then(fillChannelOptions)
 		.then(()=>Promise.all([initializeProxyOptions(),api('GET','/api/scan-settings').then(settings=>{$('scanProduct').value=settings.effective;})]))
 		.catch(error=>setStatus(error.message,'error'))
-		.then(()=>window.ScanMulti?ScanMulti.init({api,proxyPayload,showAccount,stopSingle,startSingle}):startSingle())
-		.catch(error=>{setStatus(error.message,'error');startSingle();});
+		.then(async()=>{
+			const profile=proxyProfiles.find(p=>p.provider==='ipzan'||p.provider==='juliang');
+			if(!profile||new URLSearchParams(location.search).get('ref'))return bootScan();
+			$('scanProxyOptions').open=true;
+			$('scanProxyMode').value='profile';$('scanProxyProfile').value=profile.id;$('scanOnly').checked=true;
+			$('refreshBtn').disabled=true;$('modeSwitch').hidden=true;
+			$('qrWrap').textContent='确认省市后生成二维码';
+			toggleProxyFields();
+			await recommendLocation(false);
+			if(pendingLocation&&!scanStarted&&$('scanProxyMode').value==='profile'&&$('scanProvince').value==='all')await useRecommendedLocation();
+		})
+		.catch(error=>{setStatus(error.message,'error');if(scanStarted)startSingle();});
   </script>
   <script src="/static/js/platform.js?v=20261103-skin"></script>
 </body>
