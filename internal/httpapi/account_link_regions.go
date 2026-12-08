@@ -18,15 +18,21 @@ type linkScanRegion struct {
 }
 
 func (a *App) accountLinkRegionalProfile(ctx context.Context, link *store.AccountLink) (int64, bool) {
+	if link.ScanProxyProfileID != nil {
+		id := *link.ScanProxyProfileID
+		return id, a.isRegionalScanProfile(ctx, id)
+	}
 	setting, err := a.db.GetAccountProxySetting(ctx, link.AccountID)
 	if err != nil || setting.Mode != "api" || setting.ProviderProfileID == nil {
 		return 0, false
 	}
-	profile, err := a.db.GetProxyProviderProfile(ctx, *setting.ProviderProfileID)
-	if err != nil || (profile.Provider != "ipzan" && profile.Provider != "juliang") {
-		return 0, false
-	}
-	return profile.ID, true
+	id := *setting.ProviderProfileID
+	return id, a.isRegionalScanProfile(ctx, id)
+}
+
+func (a *App) isRegionalScanProfile(ctx context.Context, id int64) bool {
+	profile, err := a.db.GetProxyProviderProfile(ctx, id)
+	return err == nil && (profile.Provider == "ipzan" || profile.Provider == "juliang")
 }
 
 func validScanAreaCode(code string) bool {
@@ -39,13 +45,17 @@ func (a *App) handleAccountLinkRegions(w http.ResponseWriter, r *http.Request, l
 		return
 	}
 	if r.Method == http.MethodPost {
-		// The share page estimates public IP only. Raw IPs are omitted from its response.
-		ip := publicLocationIP(r)
-		if ip == "" {
-			writeError(w, http.StatusBadGateway, "无法从当前网络推荐地区，请手动选择")
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		var body proxyLocationIn
+		if err := decodeOptionalJSON(r, &body); err != nil {
+			writeError(w, http.StatusBadRequest, "定位请求格式错误")
 			return
 		}
-		location, err := a.lookupPublicIP(r.Context(), ip, "client_public_ip")
+		if body.Latitude == nil && body.Longitude == nil && publicLocationIP(r) == "" {
+			writeError(w, http.StatusBadGateway, "当前网络无法推荐城市，可使用手机定位或手动选择")
+			return
+		}
+		location, err := a.lookupProxyLocation(r.Context(), r, body)
 		if err == nil {
 			err = a.matchProxyLocation(r.Context(), &location)
 		}
@@ -104,6 +114,9 @@ func (a *App) resolveLinkScanRegion(ctx context.Context, region linkScanRegion) 
 
 func (a *App) accountLinkQRClient(ctx context.Context, link *store.AccountLink, region *linkScanRegion) (*qr.Client, int, error) {
 	if region == nil {
+		if link.ScanProxyProfileID != nil {
+			return nil, http.StatusUnprocessableEntity, fmt.Errorf("请选择扫码代理的省份和城市")
+		}
 		proxyValue, fallbackDirect, err := a.resolveAccountProxy(ctx, link.AccountID)
 		if err != nil {
 			return nil, http.StatusBadGateway, fmt.Errorf("解析账号代理失败：%w", err)
@@ -118,7 +131,7 @@ func (a *App) accountLinkQRClient(ctx context.Context, link *store.AccountLink, 
 	defer cancel()
 	id, ok := a.accountLinkRegionalProfile(ctx, link)
 	if !ok {
-		return nil, http.StatusConflict, fmt.Errorf("发起账号没有可用的地区代理配置")
+		return nil, http.StatusConflict, fmt.Errorf("扫码代理配置档已不可用，请联系发起人重新生成链接")
 	}
 	selected, err := a.resolveLinkScanRegion(ctx, *region)
 	if err != nil {

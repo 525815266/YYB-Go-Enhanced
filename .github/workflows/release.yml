@@ -27,6 +27,7 @@ on:
       - 'resource/templates/**'
       - 'packaging/magisk/**'
       - 'scripts/build-magisk.sh'
+      - 'tests/magisk-protocol-token.sh'
       - 'scripts/build-release.sh'
       - 'tools/release_notes.py'
       - 'tests/test_release_notes.py'
@@ -43,6 +44,7 @@ on:
       - 'resource/templates/**'
       - 'packaging/magisk/**'
       - 'scripts/build-magisk.sh'
+      - 'tests/magisk-protocol-token.sh'
       - 'scripts/build-release.sh'
       - 'tools/release_notes.py'
       - 'tests/test_release_notes.py'
@@ -143,6 +145,7 @@ jobs:
           command -v sha256sum
           python3 -m unittest tests.test_release_notes -v
           go test ./...
+          bash ./tests/magisk-protocol-token.sh
           go test -race ./internal/httpapi -run 'Circuit|Breaker|Fleet|MultiLink|LDPlayer|AppID' -count=1
           bash ./scripts/build-release.sh
 

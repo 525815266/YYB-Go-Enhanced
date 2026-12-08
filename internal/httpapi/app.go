@@ -415,7 +415,7 @@ func (a *App) Handler() http.Handler {
 	}
 
 	router := gin.New()
-	router.Use(a.logRequests(), gin.Logger(), gin.Recovery())
+	router.Use(a.logRequests(), accessLogger(), gin.Recovery())
 
 	router.Any("/login", gin.WrapF(a.handleLogin))
 	router.Any("/register", gin.WrapF(a.handleRegister))
@@ -792,7 +792,7 @@ func (a *App) handleQR(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, err.Error())
 			return
 		}
-		acc, err := a.storeFromScan(r.Context(), result.LoginBuffer, result.Credentials, userInfo)
+		acc, err := a.storeFromScan(r.Context(), result.LoginBuffer, result.Credentials, userInfo, login.ProxyIn.ScanOnly)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -1473,13 +1473,17 @@ func (a *App) serveAvatar(w http.ResponseWriter, r *http.Request, acc *store.Wec
 	writeError(w, http.StatusNotFound, "no avatar")
 }
 
-func (a *App) storeFromScan(ctx context.Context, loginBuffer string, creds protocol.LoginBufferCredentials, userInfo map[string]any) (*store.WechatAccount, error) {
+func (a *App) storeFromScan(ctx context.Context, loginBuffer string, creds protocol.LoginBufferCredentials, userInfo map[string]any, scanOnly ...bool) (*store.WechatAccount, error) {
 	openid := creds.OpenID
 	nick := pickNickname(userInfo, creds.Nickname)
 	avatar := a.resolveAvatar(ctx, openid, userInfo)
 	status := "alive"
-	acc, err := a.db.UpsertAccount(ctx, openid, loginBuffer, stringPtrMaybe(nick), stringPtrMaybe(nick), stringPtrMaybe(avatar), userInfo, creds.ToMapForScan(), &status)
+	acc, err := a.db.UpsertAccount(ctx, openid, loginBuffer, stringPtrMaybe(nick), stringPtrMaybe(nick), stringPtrMaybe(avatar), userInfo, creds.ToMapForScan(), &status, scanOnly...)
 	if err == nil {
+		if len(scanOnly) > 0 && scanOnly[0] {
+			a.invalidateProxyLease(acc.ID)
+			a.clearKeepAliveRetry(acc.ID)
+		}
 		// A new authorization starts with a clean breaker.
 		a.circuit.forget(acc.ID)
 		a.clearFleetMemberPenalty(acc.ID)

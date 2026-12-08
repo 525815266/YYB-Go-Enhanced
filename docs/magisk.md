@@ -72,14 +72,22 @@ are stored here:
 Keep `HOST=127.0.0.1` for normal phone-only use. Android loopback is shared by
 apps on the same device, so this prevents LAN access but is not an app-level
 security boundary. Setting `HOST=0.0.0.0` also exposes the console and protocol
-API to the local network. Do not do that without firewall rules or browser
-authentication.
+API to the local network. Limit listening access with firewall rules and
+configure both browser authentication and a protocol token for LAN use.
 
 Browser login uses `/data/adb/yyb-go/resource/db/auth.db` by default. If no
 initial password is configured, open `/register`; the first registered account
 becomes administrator. Existing MySQL deployments remain compatible through
 `YYB_AUTH_MYSQL_DSN`, or can use `YYB_AUTH_DRIVER=mysql` with `YYB_AUTH_DSN`.
 Set `YYB_AUTH_DRIVER=none` only when intentionally disabling browser login.
+
+To protect the protocol API, add `YYB_PROTOCOL_TOKEN='your-random-token'`
+to the existing `/data/adb/yyb-go/config.conf` and restart the module. Send
+`Authorization: Bearer <token>` from QingLong or other callers. An unsigned
+request to `/wx/getuserinfo` should return HTTP 401 once the token is active.
+In v0.3.16 and earlier, add `export YYB_PROTOCOL_TOKEN` immediately after
+the token assignment in `config.conf` to pass it to the child process, then
+restart. Browser login is configured separately.
 
 The module defaults to `YYB_DNS_SERVERS=223.5.5.5:53,119.29.29.29:53`. This
 avoids static Go resolving through Android's unavailable `[::1]:53` stub. The

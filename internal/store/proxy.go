@@ -91,6 +91,17 @@ func (db *DB) CopyAccountProxySetting(ctx context.Context, sourceAccountID, targ
 	return err
 }
 
+// An explicit row prevents the legacy process-wide proxy from being used.
+func setDirectScanEgress(ctx context.Context, tx *sql.Tx, accountID, now int64) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO account_proxy_settings
+(account_id,mode,proxy_type,refresh_ahead_seconds,protocol_proxy_mode,created_at,updated_at)
+VALUES(?,'direct','http',?,'direct',?,?) ON CONFLICT(account_id) DO UPDATE SET
+mode='direct',proxy_type='http',static_proxy='',api_url='',provider_profile_id=NULL,
+region_code='',region_province='',region_city='',updated_at=excluded.updated_at`,
+		accountID, DefaultProxyRefreshAheadSeconds, now, now)
+	return err
+}
+
 func (db *DB) CountAccountsUsingProxyProfile(ctx context.Context, profileID int64) (int, error) {
 	var count int
 	err := db.sql.QueryRowContext(ctx, "SELECT count(*) FROM account_proxy_settings WHERE provider_profile_id=?", profileID).Scan(&count)

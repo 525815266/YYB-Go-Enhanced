@@ -389,12 +389,8 @@ func (a *App) accountExistsBeforeScan(ctx context.Context, openID string) (bool,
 }
 
 func (a *App) saveNewAccountProxy(ctx context.Context, accountID int64, existed bool, body accountProxyIn, normalized proxysource.Spec) error {
-	if existed {
+	if existed || body.ScanOnly {
 		return nil
-	}
-	if body.ScanOnly {
-		body = accountProxyIn{}
-		normalized = proxysource.Spec{Mode: "direct", ProxyType: "http"}
 	}
 	_, err := a.saveAccountProxyInput(ctx, accountID, body, normalized)
 	return err

@@ -20,10 +20,12 @@
     <div class="scan-channel"><label for="scanProduct">扫码渠道</label><select id="scanProduct"><option value="appstore">YYB</option><option value="pcmgr">PCMgr</option><option value="gameassist">GameAssist</option></select><small id="channelHint">扫码成功后自动保存。</small></div>
     <section class="scan-channel hidden" id="linkRegion" aria-label="扫码代理地区">
       <small id="linkRegionStatus" role="status">正在按当前网络推荐省市。</small>
+      <small>地区代理仅用于本次授权，扫码成功后服务器直连保活。</small>
       <label for="linkProvince">省份</label><select id="linkProvince"></select>
       <label for="linkCity">城市</label><select id="linkCity"></select>
-      <small>地区代理仅用于本次授权。新增账号后续从服务器直连，已有账号保留原连接设置。</small>
+      <small>点击手机定位后，会用粗略的设备位置推荐城市。</small>
       <button class="btn" id="linkRegionApply" type="button" disabled>按所选城市生成二维码</button>
+      <button class="btn" id="linkRegionLocate" type="button" disabled>用手机定位</button>
       <button class="btn" id="linkRegionSkip" type="button">使用原连接设置</button>
     </section>
     <div class="qr" id="qr">正在校验链接…</div>
@@ -35,7 +37,7 @@
   </main>
   <script src="/static/js/scan-channel.js?v=094"></script>
   <script src="/static/js/account-link-multi.js?v=0316"></script>
-  <script src="/static/js/account-link-region.js?v=0316"></script>
+  <script src="/static/js/account-link-region.js?v=0317"></script>
   <script>
     const token=location.pathname.split('/').filter(Boolean).pop();
     const $=id=>document.getElementById(id);let sid='',timer=null,expiryTimer=null,pollBusy=false,linkExpiresAt=0,saveAttempts=0;
@@ -142,11 +144,12 @@
     api('/meta').then(data=>{
       meta=data;selectedProduct=data.product;confirmedProduct=data.switch_confirmed?data.product:'';
       $('scanProduct').value=selectedProduct;startExpiry(data.expires_at);renderChannelHint();
+      if(data.regional_proxy_required && !data.regional_proxy)throw new Error('链接的扫码代理配置档已不可用，请联系发起人重新生成链接');
       if(data.regional_proxy && window.AccountLinkRegion){
         $('scanProduct').disabled=true;
         $('qr').textContent='确认地区后生成二维码';
         setState('请选择本次授权的连接设置');
-        AccountLinkRegion.init(api,startAuthorization);
+        AccountLinkRegion.init(api,startAuthorization,data.regional_proxy_required);
       }else{return startAuthorization(null);}
     }).catch(error=>{$('qr').textContent='链接不可用';setState(error.message,'error');$('scanProduct').disabled=true;});
   </script>

@@ -145,8 +145,8 @@
 			  <select class="input" id="scanCity"><option value="">全国</option></select>
 			</div>
             <div class="field proxy-wide" id="scanOnlyGroup" hidden>
-              <label><input type="checkbox" id="scanOnly"> 仅本次授权使用代理</label>
-              <small>新账号保存为服务器直连。已有账号继续使用原连接设置。</small>
+              <label><input type="checkbox" id="scanOnly" checked> 仅本次授权使用代理</label>
+              <small>新增或更新成功后，后台保活走服务器直连。</small>
             </div>
           </div>
           <div class="actions">
@@ -237,7 +237,7 @@
 	function formProxyPayload(){ const mode=$('scanProxyMode').value,profileMode=mode==="profile",province=$('scanProvince'),city=$('scanCity').value; return {mode:profileMode?"api":mode,proxy_type:$('scanProxyType').value,static_proxy:$('scanStaticProxy').value.trim(),api_url:$('scanProxyAPI').value.trim(),provider_profile_id:profileMode&&$('scanProxyProfile').value?Number($('scanProxyProfile').value):null,region_code:profileMode?(city||province.value):"",region_province:profileMode&&province.value!=="all"?province.options[province.selectedIndex]?.text||"":"",region_city:profileMode&&city?$('scanCity').options[$('scanCity').selectedIndex]?.text||"":"",refresh_ahead_minutes:5,scan_only:mode!=="direct"&&$('scanOnly').checked}; }
 	function proxyPayload(product){ return {...appliedProxy,product:product||$('scanProduct').value}; }
 	function proxyChoiceLabel(){const mode=$('scanProxyMode').value;if(mode==="direct")return "直连";if(mode==="static")return "静态代理";if(mode==="api")return "自定义动态 API";const profile=$('scanProxyProfile').options[$('scanProxyProfile').selectedIndex]?.text||"供应商配置",region=$('scanCity').value?$('scanCity').options[$('scanCity').selectedIndex]?.text:$('scanProvince').options[$('scanProvince').selectedIndex]?.text||"全国";return `${profile} · ${region}`;}
-	function showProxyChoice(){ $('scanOnlyGroup').hidden=$('scanProxyMode').value==='direct'; const scanOnly=!$('scanOnlyGroup').hidden&&$('scanOnly').checked; $('scanProxyMessage').textContent=scanOnly?`本次授权使用 ${proxyChoiceLabel()}，新账号后续直连。`:`新账号将使用：${proxyChoiceLabel()}。已有账号重扫时保留原代理。`; }
+	function showProxyChoice(){ $('scanOnlyGroup').hidden=$('scanProxyMode').value==='direct'; const scanOnly=!$('scanOnlyGroup').hidden&&$('scanOnly').checked; $('scanProxyMessage').textContent=scanOnly?`本次授权使用 ${proxyChoiceLabel()}，成功后服务器直连保活。`:`新账号将使用：${proxyChoiceLabel()}。已有账号重扫时保留原代理。`; }
 	function toggleProxyFields(){ const mode=$('scanProxyMode').value; $('scanStaticProxyGroup').hidden=mode!=="static"; $('scanProxyAPIGroup').hidden=mode!=="api"; $('scanProxyProfileGroup').hidden=mode!=="profile"; $('scanProvinceGroup').hidden=mode!=="profile"; $('scanCityGroup').hidden=mode!=="profile"; $('scanProxyType').disabled=mode==="direct"||mode==="profile";showProxyChoice(); }
 	async function loadScanCities(province){
 		const select=$('scanCity');
@@ -259,17 +259,17 @@
 			$('scanProvince').replaceChildren(new Option('全国','all'),...provinces.filter(area=>area.code!=='all').map(area=>new Option(area.name,area.code)));
 		}catch(error){$('scanProxyMessage').textContent=`供应商配置读取失败：${error.message}`;}
 	}
-	function locationSourceLabel(source){return source==="browser_geolocation"?"手机定位":source==="client_public_ip"?"当前设备公网 IP":"飞牛公网出口";}
+	function locationSourceLabel(source){return source==="browser_geolocation"?"手机定位":"当前设备公网 IP";}
 	function hideLocationSuggestion(){pendingLocation=null;$('scanLocationSuggestion').hidden=true;}
-	async function requestBrowserLocation(){return new Promise((resolve,reject)=>navigator.geolocation.getCurrentPosition(position=>resolve({latitude:position.coords.latitude,longitude:position.coords.longitude}),reject,{enableHighAccuracy:true,timeout:8000,maximumAge:300000}));}
+	async function requestBrowserLocation(){return new Promise((resolve,reject)=>navigator.geolocation.getCurrentPosition(position=>resolve({latitude:Number(position.coords.latitude.toFixed(2)),longitude:Number(position.coords.longitude.toFixed(2))}),reject,{timeout:8000,maximumAge:300000}));}
 	async function recommendLocation(useGPS=true){const button=$('scanLocationBtn');button.disabled=true;$('scanProxyMessage').textContent="正在定位并匹配代理地区";try{let coordinates={};if(useGPS&&window.isSecureContext&&navigator.geolocation){try{coordinates=await requestBrowserLocation();}catch{coordinates={};}}pendingLocation=await api("POST","/api/proxy-location/recommend",coordinates);const place=[pendingLocation.province,pendingLocation.city].filter(Boolean).join(" · ");$('scanLocationTitle').textContent=`推荐：${place}`;$('scanLocationDetail').textContent=`来源：${locationSourceLabel(pendingLocation.source)}。可以先修正省市，再应用到授权。`;$('scanLocationSuggestion').hidden=false;$('scanProxyMessage').textContent="请选择代理和城市后应用到授权";}catch(error){hideLocationSuggestion();$('scanProxyMessage').textContent=`地区推荐失败，可手动选择：${error.message}`;}finally{button.disabled=false;}}
-	async function useRecommendedLocation(){if(!pendingLocation)return;if(!proxyProfiles.length){$('scanProxyMessage').textContent="请先在代理设置中添加品赞或巨量配置";return;}$('scanProxyMode').value="profile";toggleProxyFields();$('scanProvince').value=pendingLocation.province_code;if($('scanProvince').value!==pendingLocation.province_code){$('scanProxyMessage').textContent=`省份 ${pendingLocation.province} 不在当前代理地区列表中`;return;}await loadScanCities(pendingLocation.province_code);$('scanCity').value=pendingLocation.city_code||"";const place=[pendingLocation.province,pendingLocation.city].filter(Boolean).join(" · ");hideLocationSuggestion();$('scanProxyMessage').textContent=`已预填 ${place}，点击“应用到授权”后生效`;}
+	async function useRecommendedLocation(){if(!pendingLocation)return;if(!proxyProfiles.length){$('scanProxyMessage').textContent="请先在代理设置中添加品赞或巨量配置";return;}const location=pendingLocation;$('scanProxyMode').value="profile";toggleProxyFields();$('scanProvince').value=location.province_code;if($('scanProvince').value!==location.province_code){$('scanProxyMessage').textContent=`省份 ${location.province} 不在当前代理地区列表中`;return;}await loadScanCities(location.province_code);if($('scanProvince').value!==location.province_code||pendingLocation!==location)return;$('scanCity').value=location.city_code||"";hideLocationSuggestion();$('scanProxyMessage').textContent=$('scanCity').value?`已预填 ${location.province} · ${location.city}，点击“应用到授权”后生效`:`仅匹配到 ${location.province}，请选择城市。`;}
 	function normalizeLocationName(value){return String(value||"").replace(/壮族自治区|回族自治区|维吾尔自治区|特别行政区|自治区|省|市/g,"").trim().toLowerCase();}
     async function testProxy(){ const button=$('scanProxyTestBtn'); button.disabled=true; $('scanProxyMessage').textContent="正在提取并校验代理"; try{const payload=formProxyPayload(),result=await api("POST","/accounts/proxy/test",payload);if(!result.resolved){$('scanProxyMessage').textContent="直连模式无需代理";return;}const exit=[result.exit_region,result.exit_city].filter(Boolean).join(" · ");const requested=[payload.region_province,payload.region_city].filter(Boolean).join(" · ");const cityMatches=!payload.region_city||normalizeLocationName(result.exit_city)===normalizeLocationName(payload.region_city);const regionMatches=!payload.region_province||normalizeLocationName(result.exit_region)===normalizeLocationName(payload.region_province);$('scanProxyMessage').textContent=exit?`代理解析成功：${result.proxy}；实际出口：${exit}${requested&&(!cityMatches||!regionMatches)?`，与目标 ${requested} 不一致，请勿直接应用`:""}`:`代理解析成功：${result.proxy}${result.probe_error?`；${result.probe_error}`:""}`;}catch(error){$('scanProxyMessage').textContent=`代理测试失败：${error.message}`;}finally{button.disabled=false;} }
     function applyProxy(){
       const next=formProxyPayload();
       if($('scanProxyMode').value==='profile'&&!next.provider_profile_id){$('scanProxyMessage').textContent='请选择供应商配置';return;}
-      if(!scanStarted&&next.provider_profile_id&&next.scan_only&&!next.region_city&&proxyProfiles.some(p=>p.id===next.provider_profile_id&&p.provider!=='static')){
+      if(next.provider_profile_id&&next.scan_only&&!next.region_city&&proxyProfiles.some(p=>p.id===next.provider_profile_id&&p.provider!=='static')){
         $('scanProxyMessage').textContent='请先选择城市，或选择直连后继续。';return;
       }
       appliedProxy=next;

@@ -128,6 +128,7 @@ CREATE TABLE IF NOT EXISTS account_links (
     target_product TEXT    NOT NULL DEFAULT '',
     switch_confirmed INTEGER NOT NULL DEFAULT 0,
     allow_multi_channel INTEGER NOT NULL DEFAULT 0,
+    scan_proxy_profile_id INTEGER,
     multi_primary_id INTEGER REFERENCES wechat_accounts(id) ON DELETE CASCADE,
     expires_at      INTEGER NOT NULL,
     used_at         INTEGER,
@@ -273,6 +274,7 @@ func migrateAccountLinks(ctx context.Context, db *sql.DB) error {
 		{"target_product", "TEXT NOT NULL DEFAULT ''"},
 		{"switch_confirmed", "INTEGER NOT NULL DEFAULT 0"},
 		{"allow_multi_channel", "INTEGER NOT NULL DEFAULT 0"},
+		{"scan_proxy_profile_id", "INTEGER"},
 		{"multi_primary_id", "INTEGER REFERENCES wechat_accounts(id) ON DELETE CASCADE"},
 	} {
 		exists, err := sqliteColumnExists(ctx, db, "account_links", column.name)
@@ -458,7 +460,7 @@ func sqliteColumnExists(ctx context.Context, db *sql.DB, table, wanted string) (
 	return false, rows.Err()
 }
 
-func (db *DB) UpsertAccount(ctx context.Context, openid, loginBuffer string, alias, nickname, avatar *string, userInfo map[string]any, credentials map[string]any, status *string) (*WechatAccount, error) {
+func (db *DB) UpsertAccount(ctx context.Context, openid, loginBuffer string, alias, nickname, avatar *string, userInfo map[string]any, credentials map[string]any, status *string, scanOnlyProxy ...bool) (*WechatAccount, error) {
 	openid = strings.TrimSpace(openid)
 	if openid == "" {
 		return nil, errors.New("openid is required")
@@ -530,6 +532,7 @@ func (db *DB) UpsertAccount(ctx context.Context, openid, loginBuffer string, ali
 			return nil, queryErr
 		}
 		_ = rows.Close()
+		existingID = nextID
 		_, err = tx.ExecContext(ctx,
 			`INSERT INTO wechat_accounts
 			(id, openid, login_buffer, alias, nickname, avatar, user_info, credentials, status, created_at, updated_at)
@@ -542,6 +545,11 @@ func (db *DB) UpsertAccount(ctx context.Context, openid, loginBuffer string, ali
 	}
 	if err != nil {
 		return nil, err
+	}
+	if len(scanOnlyProxy) > 0 && scanOnlyProxy[0] {
+		if err = setDirectScanEgress(ctx, tx, existingID, now); err != nil {
+			return nil, err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err

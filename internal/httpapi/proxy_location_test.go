@@ -53,8 +53,8 @@ func TestProxyLocationRecommendFromBrowserCoordinatesFallsBackToProvince(t *test
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/reverse":
-			if r.URL.Query().Get("lat") != "36.670000" || r.URL.Query().Get("lon") != "117.120000" {
-				t.Fatalf("coordinates = %s,%s", r.URL.Query().Get("lat"), r.URL.Query().Get("lon"))
+			if r.URL.Query().Get("lat") != "36.67" || r.URL.Query().Get("lon") != "117.12" || r.URL.Query().Get("zoom") != "10" {
+				t.Errorf("unexpected city-level coordinates or zoom: %s", r.URL.RawQuery)
 			}
 			_, _ = w.Write([]byte(`{"address":{"state":"山东省","city":"不存在市"}}`))
 		case "/provinces":
@@ -71,7 +71,7 @@ func TestProxyLocationRecommendFromBrowserCoordinatesFallsBackToProvince(t *test
 	app := newLocationTestApp(t)
 	defer app.Close()
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/api/proxy-location/recommend", strings.NewReader(`{"latitude":36.67,"longitude":117.12}`))
+	request := httptest.NewRequest(http.MethodPost, "/api/proxy-location/recommend", strings.NewReader(`{"latitude":36.674123,"longitude":117.122345}`))
 	request.Header.Set("Content-Type", "application/json")
 	app.Handler().ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK {

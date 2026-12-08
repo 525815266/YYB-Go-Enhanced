@@ -134,12 +134,20 @@ func (a *App) handleQuickLogin(w http.ResponseWriter, r *http.Request) {
 	if session.ProxySpec.Mode == "direct" && session.Product != "qbbrowser" {
 		result, err = a.exchangeAuthCode(r.Context(), code)
 	} else {
-		client, _, err = a.qrClientForSpec(r.Context(), session.ProxySpec)
+		var resolvedProxy string
+		client, resolvedProxy, err = a.qrClientForSpec(r.Context(), session.ProxySpec)
+		if err == nil && session.ProxyIn.ScanOnly && session.ProxyIn.ProviderProfileID != nil && session.ProxyIn.RegionCity != "" {
+			err = a.verifyRegionalScanExit(r.Context(), resolvedProxy, session.ProxyIn)
+		}
 		if err == nil {
 			result, err = client.GetLoginBufferFromCodeForProduct(r.Context(), code, session.Product)
 		}
 	}
 	if err != nil {
+		if session.ProxyIn.ScanOnly && session.ProxyIn.RegionCity != "" {
+			writeError(w, http.StatusConflict, "地区代理快速授权失败，请重新定位或改选城市后再试")
+			return
+		}
 		writeError(w, http.StatusConflict, "quick authorization failed: "+err.Error())
 		return
 	}
@@ -160,7 +168,7 @@ func (a *App) handleQuickLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, err.Error())
 		return
 	}
-	account, err := a.storeFromScan(r.Context(), result.LoginBuffer, result.Credentials, userInfo)
+	account, err := a.storeFromScan(r.Context(), result.LoginBuffer, result.Credentials, userInfo, session.ProxyIn.ScanOnly)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

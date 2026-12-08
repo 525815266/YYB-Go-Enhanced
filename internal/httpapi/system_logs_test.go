@@ -1,16 +1,58 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"yyb_go/internal/eventlog"
 )
+
+func TestAccessLogKeepsRouteAndStatusWithoutRequestSecrets(t *testing.T) {
+	app, err := NewApp(Config{ResourceRoot: t.TempDir(), ProtocolToken: "fixture-bearer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	var logs bytes.Buffer
+	previousWriter := gin.DefaultWriter
+	gin.DefaultWriter = &logs
+	t.Cleanup(func() { gin.DefaultWriter = previousWriter })
+	handler := app.Handler()
+	for _, test := range []struct {
+		path, route string
+		status      int
+	}{
+		{"/wx/getuserinfo?ref=fixture-openid", "/wx/getuserinfo", http.StatusUnauthorized},
+		{"/account-link/fixture-link-token", "/account-link/:token", http.StatusGone},
+		{"/fixture-unmatched-path?token=fixture-query-token", "<unmatched>", http.StatusNotFound},
+	} {
+		logs.Reset()
+		req := httptest.NewRequest(http.MethodGet, test.path, nil)
+		req.RemoteAddr = "192.0.2.10:43210"
+		req.Header.Set("X-Forwarded-For", "198.51.100.10")
+		req.Header.Set("Authorization", "Bearer fixture-wrong-bearer")
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != test.status {
+			t.Fatalf("%s returned %d, want %d", test.route, res.Code, test.status)
+		}
+		line := logs.String()
+		if strings.Contains(line, "fixture-") || strings.Contains(line, "198.51.100.10") {
+			t.Fatalf("access log includes request values or an unverified forwarded address: %q", line)
+		}
+		if !strings.Contains(line, test.route) || !strings.Contains(line, http.MethodGet) || !strings.Contains(line, "192.0.2.10") || !strings.Contains(line, strconv.Itoa(test.status)) {
+			t.Fatalf("access log is missing request diagnostics: %q", line)
+		}
+	}
+}
 
 func TestSystemLogsRequireAdminAndValidateFilter(t *testing.T) {
 	app, err := NewApp(Config{ResourceRoot: t.TempDir(), AuthDriver: "sqlite", AdminUser: "owner", AdminPassword: "owner-password"})

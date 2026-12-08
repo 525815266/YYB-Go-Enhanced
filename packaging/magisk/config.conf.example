@@ -41,6 +41,9 @@ DAIDAI_APP_SECRET=
 YYB_QINGLONG_SERVER=
 YYB_QINGLONG_REPO=
 
+# Optional bearer token for the /wx/* and /wxapp/* APIs.
+YYB_PROTOCOL_TOKEN=
+
 # Browser authentication defaults to a local SQLite database. The first
 # registered account becomes administrator when no initial password is set.
 YYB_AUTH_DRIVER=sqlite

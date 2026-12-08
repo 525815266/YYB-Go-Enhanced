@@ -1290,6 +1290,11 @@
           <span class="field-note" id="accountLinkProductNote">切换前会说明影响，扫码成功后保留原账号 ID。</span>
         </div>
         <div class="field">
+          <label for="accountLinkScanProxy">本次扫码代理</label>
+          <select class="input" id="accountLinkScanProxy"><option value="">继承账号连接设置</option></select>
+          <span class="field-note" id="accountLinkScanProxyNote">选择地区代理后，由扫码人确认城市，授权成功后服务器直连保活。</span>
+        </div>
+        <div class="field">
           <label for="accountLinkTTL">链接有效期（分钟）</label>
           <input class="input" id="accountLinkTTL" type="number" min="1" max="10080" step="1" inputmode="numeric">
           <span class="field-note">范围 1 到 10080 分钟。二维码刷新不会消耗链接有效期。</span>
@@ -2216,6 +2221,7 @@
         ? `更新 ${account.remark || account.nickname || `账号 ${account.id}`}，可为本次链接选择渠道`
         : "可连续生成多条新增链接分别发给不同的人扫码；每条链接仅可使用一次，互不影响";
       $("accountLinkTTL").value = String(defaultMinutes);
+      loadAccountLinkScanProxyProfiles();
       $("accountLinkConfigPane").hidden = false;
       $("accountLinkExistingPane").hidden = true;
       $("accountLinkResultPane").hidden = true;
@@ -2224,6 +2230,25 @@
       if (typeof dialog.showModal === "function") dialog.showModal();
       else dialog.setAttribute("open", "");
       requestAnimationFrame(() => $("accountLinkTTL").focus());
+    }
+
+    async function loadAccountLinkScanProxyProfiles() {
+      const select = $("accountLinkScanProxy");
+      const note = $("accountLinkScanProxyNote");
+      select.replaceChildren(new Option("继承账号连接设置", ""));
+      select.disabled = true;
+      note.textContent = "正在读取扫码代理配置档…";
+      try {
+        const profiles = (await api("GET", "/api/proxy-profiles")).filter(profile => ["ipzan", "juliang"].includes(profile.provider));
+        select.append(...profiles.map(profile => new Option(profile.name, profile.id)));
+        note.textContent = profiles.length
+          ? "选择地区代理后，由扫码人确认城市，授权成功后服务器直连保活。"
+          : "可先在代理设置中添加品赞或巨量配置档。";
+      } catch {
+        note.textContent = "扫码代理配置档读取失败，可重新打开链接设置重试。";
+      } finally {
+        select.disabled = false;
+      }
     }
 
     function closeAccountLinkDialog() {
@@ -2254,7 +2279,8 @@
       try {
         const multi = $("accountLinkMulti").checked;
         const product = kind === "update" ? (multi ? account.scan_product || "appstore" : $("accountLinkProduct").value) : "";
-        const result = await api("POST", "/api/account-links", { kind, ref: String(account.id), ttl_seconds: minutes * 60, product, allow_multi_channel:multi, confirm_switch:!multi && kind === "update" && product !== (account.scan_product || "appstore") && product === confirmedAccountLinkProduct });
+        const scanProxy = $("accountLinkScanProxy").value;
+        const result = await api("POST", "/api/account-links", { kind, ref: String(account.id), ttl_seconds: minutes * 60, product, allow_multi_channel:multi, confirm_switch:!multi && kind === "update" && product !== (account.scan_product || "appstore") && product === confirmedAccountLinkProduct, scan_proxy_profile_id: scanProxy ? Number(scanProxy) : null });
         const shareText = accountLinkShareText(kind, account, result.url);
         let copied = true;
         try { await copyText(shareText, $("accountLinkURL")); } catch { copied = false; }

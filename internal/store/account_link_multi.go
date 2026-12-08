@@ -160,17 +160,18 @@ VALUES(?,?,?,?,?,?,?,?,'alive',?,?)`, id, openID, buffer, credJSON, nullableStri
 		if err != nil {
 			return nil, err
 		}
-		if opts.ScanOnlyProxy {
-			_, err = tx.ExecContext(ctx, `INSERT INTO account_proxy_settings(account_id,mode,proxy_type,static_proxy,api_url,
-region_code,region_province,region_city,refresh_ahead_seconds,protocol_proxy_mode,created_at,updated_at)
-VALUES(?,'direct','http','','','','','',?,'account',?,?)`, id, DefaultProxyRefreshAheadSeconds, now, now)
-		} else {
+		if !opts.ScanOnlyProxy {
 			_, err = tx.ExecContext(ctx, `INSERT INTO account_proxy_settings(account_id,mode,proxy_type,static_proxy,api_url,provider_profile_id,
 region_code,region_province,region_city,refresh_ahead_seconds,protocol_proxy_mode,created_at,updated_at)
 SELECT ?,mode,proxy_type,static_proxy,api_url,provider_profile_id,region_code,region_province,region_city,refresh_ahead_seconds,protocol_proxy_mode,?,?
 FROM account_proxy_settings WHERE account_id=?`, id, now, now, link.AccountID)
 		}
 		if err != nil {
+			return nil, err
+		}
+	}
+	if opts.ScanOnlyProxy {
+		if err = setDirectScanEgress(ctx, tx, id, now); err != nil {
 			return nil, err
 		}
 	}

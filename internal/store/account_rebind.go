@@ -15,8 +15,8 @@ var ErrAccountLinkChanged = errors.New("update link expired or target identity c
 
 // UpdateAccountFromLink replaces the authorization in place. Link consumption,
 // identity uniqueness and session removal commit together, or all roll back.
-// Relations keyed by account ID (owner, proxies, jobs, push) are preserved.
-func (db *DB) UpdateAccountFromLink(ctx context.Context, link *AccountLink, openID, buffer string, nickname, avatar *string, userInfo, credentials map[string]any) (*WechatAccount, error) {
+// An explicit scan-only selection also saves direct routing in the transaction.
+func (db *DB) UpdateAccountFromLink(ctx context.Context, link *AccountLink, openID, buffer string, nickname, avatar *string, userInfo, credentials map[string]any, scanOnlyProxy ...bool) (*WechatAccount, error) {
 	if link == nil || link.Kind != "update" || strings.TrimSpace(openID) == "" || buffer == "" {
 		return nil, errors.New("invalid account replacement")
 	}
@@ -77,6 +77,11 @@ uin=NULL,status='alive',last_checked_at=?,updated_at=? WHERE id=?`, openID, buff
 	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM sessions WHERE wechat_account_id=?", link.AccountID); err != nil {
 		return nil, err
+	}
+	if len(scanOnlyProxy) > 0 && scanOnlyProxy[0] {
+		if err = setDirectScanEgress(ctx, tx, link.AccountID, now); err != nil {
+			return nil, err
+		}
 	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM account_links WHERE account_id=? AND kind='update'", link.AccountID); err != nil {
 		return nil, err

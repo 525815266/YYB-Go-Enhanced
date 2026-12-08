@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -11,6 +12,22 @@ import (
 	"yyb_go/internal/eventlog"
 	"yyb_go/internal/store"
 )
+
+func accessLogger() gin.HandlerFunc {
+	output := gin.DefaultWriter
+	return func(c *gin.Context) {
+		started := time.Now()
+		c.Next()
+		// Route templates omit query strings, account references and link tokens.
+		route := c.FullPath()
+		if route == "" {
+			route = "<unmatched>"
+		}
+		fmt.Fprintf(output, "[GIN] %s | %3d | %13v | %15s | %-7s %q\n",
+			time.Now().Format("2006/01/02 - 15:04:05"), c.Writer.Status(),
+			time.Since(started), c.RemoteIP(), c.Request.Method, route)
+	}
+}
 
 func eventRejections(err error) []eventlog.Rejection {
 	out := make([]eventlog.Rejection, 0)
