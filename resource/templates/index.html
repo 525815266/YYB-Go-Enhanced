@@ -1005,7 +1005,7 @@
       <div class="top-actions">
         <span class="status-pill" id="healthPill"><span class="status-dot"></span><span>检测服务中</span></span>
         <a class="btn secondary" href="/runs">运行管理</a>
-        <a class="btn secondary" href="/docs/index.html">Swagger</a>
+        <a class="btn secondary" href="/docs/index.html" data-documentation-link hidden>Swagger</a>
         <a class="btn secondary" id="usersNav" href="/users">用户管理</a>
         <a class="btn secondary" href="/settings">个人设置</a>
         <a class="btn primary" href="/scan">扫码添加</a>
@@ -1184,11 +1184,11 @@
           </div>
           <div class="panel-body">
             <div class="quick-list">
-              <a class="quick-link" href="/docs/index.html">
+              <a class="quick-link" href="/docs/index.html" data-documentation-link hidden>
                 Swagger 文档
                 <span>浏览完整 OpenAPI 接口</span>
               </a>
-              <a class="quick-link" href="/openapi.json">
+              <a class="quick-link" href="/openapi.json" data-documentation-link hidden>
                 OpenAPI JSON
                 <span>用于接口工具导入</span>
               </a>
@@ -1898,7 +1898,7 @@
       const isOAuth = endpoint === "oauth", isQRCodeAuth = endpoint === "qrcodeauth";
       const protocolRef = account && endpoint !== "getUserInfo" && account.fleet_primary_id ? String(account.fleet_primary_id) : account?.openid;
       const body = isQRCodeAuth ? (account ? {product: account.scan_product || "appstore"} : undefined)
-        : isOAuth ? {ref: String(account.id), appid: appID, redirect_uri: $("oauthRedirectInput").value.trim(), scope: $("oauthScopeInput").value, state: $("oauthStateInput").value.trim()}
+        : isOAuth ? {ref: String(account.id), appid: appID, redirect_uri: $("oauthRedirectInput").value.trim(), scope: $("oauthScopeInput").value, state: $("oauthStateInput").value.trim(), return_url_only: true}
         : {ref: protocolRef};
       if (!isOAuth && feature?.requiresAppID !== false) body.app_id = appID;
       if (isOAuth && !body.redirect_uri) throw new Error("请填写公众号回调地址。");

@@ -60,6 +60,18 @@ func (a *App) requireBrowserSession() gin.HandlerFunc {
 	}
 }
 
+func (a *App) requireDocumentationSession() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		if a.browserUser(c.Request) != nil {
+			c.Next()
+			return
+		}
+		writeError(c.Writer, http.StatusNotFound, "not found")
+		c.Abort()
+	}
+}
+
 func (a *App) requireAdminSession() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if a.auth == nil {

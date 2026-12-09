@@ -41,7 +41,7 @@
       ["/runs?view=push", "push", "独立推送", true, false],
       ["/runs?view=logs", "logs", "调用记录", true, false],
       ["/?focus=test", "test", "接口测试", true, false],
-      ["/docs/index.html", "docs", "接口文档", true, false]
+      ["/docs/index.html", "docs", "接口文档", true, true]
     ]},
     { label: "管理", items: [
       ["/proxies", "proxy", "代理设置", true, false],
@@ -335,6 +335,9 @@
     document.getElementById("platformAvatar").textContent = Array.from(name)[0]?.toUpperCase() || "Y";
     shell.querySelectorAll('.platform-nav a').forEach(link => {
       link.hidden = (link.dataset.adminOnly === "true" && user.role !== "admin") || (link.dataset.authOnly === "true" && !authEnabled);
+    });
+    document.querySelectorAll("[data-documentation-link]").forEach(link => {
+      link.hidden = !authEnabled;
     });
     const repairAccountsButton = document.getElementById("repairAccountsBtn");
     if (repairAccountsButton) repairAccountsButton.hidden = authEnabled && user.role !== "admin";

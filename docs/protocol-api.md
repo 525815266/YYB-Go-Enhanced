@@ -1,6 +1,6 @@
 # 协议接口说明
 
-YYB Go Enhanced 提供 `/wxapp/*` 标准入口和 `/wx/*` 兼容入口。运行中的服务可通过 `/docs` 打开 OpenAPI 页面，通过 `/openapi.json` 获取机器可读定义。
+YYB Go Enhanced 提供 `/wxapp/*` 标准入口和 `/wx/*` 兼容入口。启用并完成网页登录后，可通过 `/docs` 打开 Swagger，通过 `/openapi.json` 获取机器可读定义。v0.3.18 起，无有效网页登录会话时，两个入口均返回 404。
 
 ## 请求约定
 

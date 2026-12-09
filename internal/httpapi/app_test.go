@@ -127,13 +127,12 @@ func TestHandlerServesGinRoutesAndSwaggerDocs(t *testing.T) {
 		t.Fatalf("GET /api/version body = %#v", versionBody)
 	}
 
-	openapi := httptest.NewRecorder()
-	handler.ServeHTTP(openapi, httptest.NewRequest(http.MethodGet, "/openapi.json", nil))
-	if openapi.Code != http.StatusOK {
-		t.Fatalf("GET /openapi.json status = %d", openapi.Code)
-	}
 	var spec map[string]any
-	if err := json.Unmarshal(openapi.Body.Bytes(), &spec); err != nil {
+	rawSpec, err := json.Marshal(openAPISpec)
+	if err != nil {
+		t.Fatalf("encode OpenAPI JSON: %v", err)
+	}
+	if err := json.Unmarshal(rawSpec, &spec); err != nil {
 		t.Fatalf("decode OpenAPI JSON: %v", err)
 	}
 	if spec["openapi"] != "3.0.3" {
@@ -187,15 +186,6 @@ func TestHandlerServesGinRoutesAndSwaggerDocs(t *testing.T) {
 	}
 	if _, ok := paths["/features"]; ok {
 		t.Fatalf("OpenAPI still exposes /features")
-	}
-
-	docs := httptest.NewRecorder()
-	handler.ServeHTTP(docs, httptest.NewRequest(http.MethodGet, "/docs", nil))
-	if docs.Code != http.StatusMovedPermanently {
-		t.Fatalf("GET /docs status = %d", docs.Code)
-	}
-	if got := docs.Header().Get("Location"); got != "/docs/index.html" {
-		t.Fatalf("GET /docs Location = %q", got)
 	}
 
 	proxies := httptest.NewRecorder()

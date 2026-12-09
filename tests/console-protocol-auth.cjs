@@ -8,6 +8,11 @@ const path = require('node:path');
   const base = process.env.YYB_TEST_URL;
   const token = process.env.YYB_TEST_PROTOCOL_TOKEN;
   assert.ok(base && token, 'Set isolated test URL and protocol token');
+  for (const route of ['/openapi.json', '/openapi.json/', '/docs', '/docs/index.html', '/docs/swagger-ui-bundle.js']) {
+    const response = await fetch(base + route, {redirect:'manual'});
+    assert.equal(response.status, 404, route);
+    assert.equal(response.headers.get('Location'), null, route);
+  }
   const browser = await chromium.launch({headless:true, ...(process.env.CHROME_PATH ? {executablePath:process.env.CHROME_PATH} : {})});
   try {
     const context = await browser.newContext({reducedMotion:'reduce'});
@@ -26,6 +31,7 @@ const path = require('node:path');
       await page.setViewportSize({width,height:1000});
       await page.goto(base + '/?focus=test');
       await page.locator('.account-card').first().waitFor();
+      await page.locator('a[data-documentation-link][href="/openapi.json"]:not([hidden])').waitFor({state:'attached'});
       const input = page.getByLabel('协议令牌（可选）');
       assert.equal(await input.getAttribute('type'), 'password');
       assert.equal(await input.inputValue(), '');
@@ -46,8 +52,9 @@ const path = require('node:path');
       const response = await responsePromise;
       assert.equal(response.status(), 200);
       assert.equal(response.request().headers().authorization, 'Bearer ' + token);
+      assert.equal(response.request().postDataJSON().return_url_only, true);
       assert.equal(response.request().postData().includes(token), false);
-      await page.locator('#resultMeta').filter({hasText:'调用完成'}).waitFor();
+      await page.locator('#resultMeta').filter({hasText:'已生成链接，待微信授权'}).waitFor();
       assert.match(await page.locator('#resultBox').innerText(), /authorization_url/);
       assert.equal((await page.locator('#resultBox').innerText()).includes(token), false);
       assert.equal(await input.getAttribute('aria-invalid'), null);
