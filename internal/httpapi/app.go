@@ -239,7 +239,7 @@ func NewApp(cfg Config) (*App, error) {
 		return nil, errors.New("YYB_QINGLONG_SERVER_ENV must be a valid environment variable name")
 	}
 	if cfg.QingLongRepo == "" {
-		cfg.QingLongRepo = "SuperNaiBA_YYB-GO-Script,525815266_YYB-Go-Enhanced/scripts"
+		cfg.QingLongRepo = defaultQingLongRepo
 	}
 	if cfg.SessionDuration <= 0 {
 		cfg.SessionDuration = 7 * 24 * time.Hour

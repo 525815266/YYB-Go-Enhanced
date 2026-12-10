@@ -585,6 +585,10 @@ def login_by_code(server: str, code: str, proxies: Optional[Dict[str, str]]) -> 
     account = Account(server)
     account.proxies = proxies
 
+    def fail(message: str) -> Tuple[None, Dict[str, Any]]:
+        print(f"❌ [登录] {message}")
+        return None, {"error": message}
+
     try:
         print("🔐 [登录] 使用 code 换 token")
         response = request_with_proxy(
@@ -604,47 +608,56 @@ def login_by_code(server: str, code: str, proxies: Optional[Dict[str, str]]) -> 
 
         try:
             result = response.json()
-        except Exception:
-            result = {"raw": response.text[:800]}
+        except ValueError:
+            return fail("商家登录响应不是 JSON")
 
-        if result.get("code") != 200:
-            print(f"❌ [登录] 登录失败: {json_preview(result)}")
-            return None, result
+        if not isinstance(result, dict):
+            return fail("商家登录响应格式异常")
 
-        data = result.get("data") or {}
+        business_code = result.get("code")
+        if business_code != 200:
+            detail = f"（业务码 {business_code}）" if type(business_code) is int else ""
+            return fail(f"商家登录被拒绝{detail}")
+
+        data = result.get("data")
+        if not isinstance(data, dict):
+            return fail("商家登录返回业务码 200，但缺少可用的 data 对象")
+        missing = [
+            field for field in ("rearEndUse", "response")
+            if not isinstance(data.get(field), str) or not data[field].strip()
+        ]
+        if missing:
+            fields = "、".join(missing)
+            return fail(f"商家登录返回业务码 200，但缺少可用字段 {fields}，当前脚本无法完成登录")
         account.public_key = data.get("appFirstMake", "")
-        account.private_key = data.get("rearEndUse", "")
-
-        if not account.private_key or not isinstance(data.get("response"), str):
-            print(f"❌ [登录] 未返回密钥或加密响应: {json_preview(result)}")
-            return None, result
+        account.private_key = data["rearEndUse"]
 
         plain = sm2_decrypt(account.private_key, data["response"])
         if plain is None:
-            print("❌ [登录] 响应解密失败")
-            return None, result
+            return fail("商家登录响应解密失败")
 
         try:
             info = json.loads(plain)
-        except Exception:
-            print(f"❌ [登录] 解密结果非 JSON: {plain[:200]}")
-            return None, result
+        except ValueError:
+            return fail("商家登录解密结果不是 JSON")
+        if not isinstance(info, dict):
+            return fail("商家登录解密结果格式异常")
+        token = info.get("token")
+        if not isinstance(token, str) or not token.strip():
+            return fail("商家登录解密结果缺少可用的 token")
 
-        account.token = info.get("token", "")
+        account.token = token
         account.openid = info.get("openid", "")
         account.unionid = info.get("unionid", "")
         account.user_code = info.get("userCode", "")
-        account.branch_code = (info.get("thcUserInfo") or {}).get("branchCode", "")
+        user_info = info.get("thcUserInfo")
+        if isinstance(user_info, dict):
+            account.branch_code = user_info.get("branchCode", "")
 
-        if not account.token:
-            print(f"❌ [登录] 未识别 token 字段: {json_preview(info)}")
-            return None, result
-
-        print(f"✅ [登录] token 获取成功: {mask(account.token)}")
-        return account, result
+        print("✅ [登录] token 获取成功")
+        return account, {}
     except Exception as exc:
-        print(f"❌ [登录] 请求异常: {exc}")
-        return None, {}
+        return fail(f"商家登录异常（{type(exc).__name__}）")
 
 
 # ====================== Token缓存管理 ======================
@@ -730,15 +743,15 @@ def login_with_cache(server: str, proxies: Optional[Dict[str, str]]) -> Tuple[Op
 
     code = get_code(server)
     if not code:
-        return None, {}
+        return None, {"error": "未取得 YYB 授权 code"}
 
-    account, raw_login = login_by_code(server, code, proxies)
+    account, login_result = login_by_code(server, code, proxies)
     if not account:
-        return None, raw_login
+        return None, login_result
 
     expire_time = datetime.fromtimestamp(time.time() + 24 * 3600).isoformat()
     set_cached_token(server, account, expire_time)
-    return account, raw_login
+    return account, login_result
 
 
 # ====================== 任务 ======================
@@ -1119,9 +1132,9 @@ def run_account(index: int, total: int, server: str) -> Dict[str, Any]:
     print(f"⏳ [延迟] 启动延迟 {delay}s")
     sleep(delay)
 
-    account, raw_login = login_with_cache(server, proxies)
+    account, login_result = login_with_cache(server, proxies)
     if not account:
-        result["error"] = f"登录失败: {json_preview(raw_login)}"
+        result["error"] = login_result["error"]
         return result
 
     result["token"] = mask(account.token)

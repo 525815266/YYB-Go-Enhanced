@@ -157,6 +157,8 @@ docker exec yyb-go printenv YYB_QINGLONG_REPO
 
 Compose 中的 `${YYB_QINGLONG_REPO:-默认目录}` 只有在该变量未设置或为空时才使用冒号后的默认值。如果项目 `.env` 或启动 Compose 的 shell 已设置非空值，仅修改默认部分不会生效。应修改实际使用的变量值，保留需要的原目录、追加新目录；不需要把青龙所有脚本目录加入列表。
 
+新版默认识别本仓库的 `525815266_YYB-Go-Enhanced/scripts` 和 `525815266_YYB-Go-Enhanced_main/scripts`。升级时，已有配置中的旧目录也会兼容 `_main/scripts`，托管任务使用原始任务的实际路径。仍使用 v0.3.18 或更早版本时，如果原任务命令以 `task 525815266_YYB-Go-Enhanced_main/scripts/` 开头，请手动把 `525815266_YYB-Go-Enhanced_main/scripts` 追加到 `YYB_QINGLONG_REPO`。
+
 在原 Compose 项目目录、使用原来的配置文件及 `.env` 执行（服务名按实际修改）：
 
 ```bash

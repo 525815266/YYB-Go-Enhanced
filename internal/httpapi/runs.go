@@ -19,6 +19,12 @@ import (
 
 var validScriptKey = regexp.MustCompile(`^[\p{L}\p{N}_+./-]+\.(?:js|py)$`)
 
+const (
+	enhancedLegacyScriptsRoot = "525815266_YYB-Go-Enhanced/scripts"
+	enhancedMainScriptsRoot   = "525815266_YYB-Go-Enhanced_main/scripts"
+	defaultQingLongRepo       = "SuperNaiBA_YYB-GO-Script," + enhancedLegacyScriptsRoot + "," + enhancedMainScriptsRoot
+)
+
 type scriptSource struct {
 	Key      string
 	Name     string
@@ -517,20 +523,28 @@ func (a *App) scriptCatalog(ctx context.Context) ([]scriptSource, map[int64]qing
 	}
 	byKey := make(map[string]scriptSource)
 	byID := make(map[int64]qingLongCron)
+	repoOrder := make(map[string]int, len(repos))
+	for i, repo := range repos {
+		repoOrder[repo] = i
+	}
 
 	var crons []qingLongCron
-	for _, repo := range repos {
-		list, err := a.qinglong.listCrons(ctx, repo)
-		if err == nil && len(list) > 0 {
-			crons = append(crons, list...)
+	if a.qinglong.getPanelType() != PanelTypeQingLong {
+		// Other panels may paginate their unfiltered task lists.
+		for _, repo := range repos {
+			list, err := a.qinglong.listCrons(ctx, repo)
+			if err == nil {
+				crons = append(crons, list...)
+			}
 		}
 	}
+	// QingLong returns an unpaginated list when no page or size is supplied.
+	// Match task paths locally to keep source discovery and managed IDs complete.
 	if len(crons) == 0 {
-		list, err := a.qinglong.listCrons(ctx, "")
+		crons, err = a.qinglong.listCrons(ctx, "")
 		if err != nil {
 			return nil, nil, err
 		}
-		crons = list
 	}
 
 	for _, cron := range crons {
@@ -539,7 +553,7 @@ func (a *App) scriptCatalog(ctx context.Context) ([]scriptSource, map[int64]qing
 		if !ok {
 			continue
 		}
-		if _, exists := byKey[key]; !exists {
+		if current, exists := byKey[key]; !exists || repoOrder[repo] < repoOrder[current.TaskRoot] {
 			byKey[key] = scriptSource{Key: key, Name: cron.Name, Schedule: cron.getSchedule(), TaskRoot: repo, Cron: cron}
 		}
 	}
@@ -759,6 +773,11 @@ func qingLongRepoRoots(raw string) ([]string, error) {
 	}
 	if len(repos) == 0 {
 		return nil, fmt.Errorf("YYB_QINGLONG_REPO 未配置")
+	}
+	if _, legacy := seen[enhancedLegacyScriptsRoot]; legacy {
+		if _, main := seen[enhancedMainScriptsRoot]; !main {
+			repos = append(repos, enhancedMainScriptsRoot)
+		}
 	}
 	return repos, nil
 }

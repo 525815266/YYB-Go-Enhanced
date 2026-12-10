@@ -27,6 +27,7 @@ type fakeQingLong struct {
 	logs            []qingLongLogEntry
 	failDeleteCrons bool
 	failLogDetail   bool
+	filterCrons     bool
 	cronLogRequests int
 	logRequests     int
 }
@@ -65,6 +66,16 @@ func (f *fakeQingLong) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/open/crons":
+		if search := r.URL.Query().Get("searchValue"); f.filterCrons && search != "" {
+			crons := make([]qingLongCron, 0)
+			for _, cron := range f.crons {
+				if strings.Contains(cron.Name, search) || strings.Contains(cron.Command, search) {
+					crons = append(crons, cron)
+				}
+			}
+			write(crons)
+			return
+		}
 		write(f.crons)
 	case r.Method == http.MethodPost && r.URL.Path == "/open/crons":
 		var in qingLongCron
@@ -233,6 +244,9 @@ func newRunsTestApp(t *testing.T, qlURL string) (*App, http.Handler, string) {
 
 func TestEnhancedRepoScriptsKeepTheirSourcePath(t *testing.T) {
 	fake, server := newFakeQingLong(t)
+	fake.crons = append([]qingLongCron{
+		{ID: 8, Name: "DT生活", Command: "task 525815266_YYB-Go-Enhanced_main/scripts/DTSH.py", Schedule: "48 15 * * *"},
+	}, fake.crons...)
 	_, handler, ref := newRunsTestApp(t, server.URL)
 
 	list := apiRequest(t, handler, http.MethodGet, "/api/qinglong/jobs?ref="+url.QueryEscape(ref), nil)
@@ -253,12 +267,42 @@ func TestEnhancedRepoScriptsKeepTheirSourcePath(t *testing.T) {
 	}
 }
 
+func TestScriptCatalogFindsQingLongMainCheckoutWithLegacyConfig(t *testing.T) {
+	fake, server := newFakeQingLong(t)
+	fake.filterCrons = true
+	fake.crons = append(fake.crons,
+		qingLongCron{ID: 8, Name: "名创优品", Command: "task 525815266_YYB-Go-Enhanced_main/scripts/名创优品.js", Schedule: "11 8 * * *"},
+		qingLongCron{ID: 9, Name: "其他仓库", Command: "task 525815266_YYB-Go-Enhanced_dev/scripts/unrelated.js"},
+	)
+	_, handler, ref := newRunsTestApp(t, server.URL)
+
+	list := apiRequest(t, handler, http.MethodGet, "/api/qinglong/jobs?ref="+url.QueryEscape(ref), nil)
+	if list.Code != http.StatusOK ||
+		!strings.Contains(list.Body.String(), "名创优品.js") ||
+		!strings.Contains(list.Body.String(), "DTSH.py") ||
+		strings.Contains(list.Body.String(), "unrelated.js") {
+		t.Fatalf("unexpected script catalog = %d %s", list.Code, list.Body.String())
+	}
+
+	enable := apiRequest(t, handler, http.MethodPut, "/api/qinglong/jobs/enable", map[string]any{
+		"ref": ref, "script_key": "名创优品.js", "enabled": true,
+	})
+	if enable.Code != http.StatusOK {
+		t.Fatalf("enable response = %d %s", enable.Code, enable.Body.String())
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.commands) != 1 || fake.commands[0] != "task 525815266_YYB-Go-Enhanced_main/scripts/名创优品.js" {
+		t.Fatalf("managed commands = %q", fake.commands)
+	}
+}
+
 func TestQingLongRepoRoots(t *testing.T) {
 	repos, err := qingLongRepoRoots(" SuperNaiBA_YYB-GO-Script,525815266_YYB-Go-Enhanced/scripts;SuperNaiBA_YYB-GO-Script ")
 	if err != nil {
 		t.Fatalf("qingLongRepoRoots() error = %v", err)
 	}
-	if got := strings.Join(repos, ","); got != "SuperNaiBA_YYB-GO-Script,525815266_YYB-Go-Enhanced/scripts" {
+	if got := strings.Join(repos, ","); got != "SuperNaiBA_YYB-GO-Script,525815266_YYB-Go-Enhanced/scripts,525815266_YYB-Go-Enhanced_main/scripts" {
 		t.Fatalf("repos = %q", got)
 	}
 	if _, err := qingLongRepoRoots("../scripts"); err == nil {

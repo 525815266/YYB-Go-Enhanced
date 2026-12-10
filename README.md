@@ -347,7 +347,7 @@ Docker Compose 读取同级 `.env`；原生二进制读取程序旁的 `.env`。
 | `YYB_ACCOUNT_LINK_KEY` | 默认空。短链接历史 URL 加密密钥；正式环境请固定配置勿随意更换 |
 | `PANEL_TYPE` | 默认 `qinglong`。对接面板类型：`qinglong`、`daidai`、`arcadia` |
 | `YYB_QINGLONG_SERVER` | 默认 `yyb-go:8000`。面板内脚本回连 YYB Go 的默认地址 |
-| `YYB_QINGLONG_REPO` | 默认 `SuperNaiBA_YYB-GO-Script,525815266_YYB-Go-Enhanced/scripts`。账号运行管理扫描的脚本目录（逗号分隔） |
+| `YYB_QINGLONG_REPO` | 默认 `SuperNaiBA_YYB-GO-Script,525815266_YYB-Go-Enhanced/scripts,525815266_YYB-Go-Enhanced_main/scripts`。账号运行管理扫描的脚本目录（逗号分隔） |
 | `YYB_QINGLONG_REF_MODE` | 默认 `id`。写入 `YYB_SERVER` 的账号引用形式：`id` 或 `openid` |
 
 <details>
