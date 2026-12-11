@@ -273,6 +273,9 @@ func (p *Pool) autoAuthSession(ctx context.Context, saved WmpfSession, consume f
 		}
 		attemptCtx, cancelAttempt := context.WithTimeout(dialCtx, attemptTimeout)
 		conn, dialErr := connectMmtls(attemptCtx, target, attemptTimeout, saved.TCPProxy, false)
+		if dialErr == nil {
+			dialErr = conn.rebindContext(dialCtx, p.cfg.LoginTimeout)
+		}
 		cancelAttempt()
 		if dialErr == nil {
 			mc = conn
@@ -284,6 +287,9 @@ func (p *Pool) autoAuthSession(ctx context.Context, saved WmpfSession, consume f
 		return WmpfSession{}, fmt.Errorf("native autoauth connect failed: %w", errors.Join(dialErrs...))
 	}
 	defer mc.close()
+	if err = mc.ctx.Err(); err != nil {
+		return WmpfSession{}, err
+	}
 	if err = consume(); err != nil {
 		return WmpfSession{}, err
 	}

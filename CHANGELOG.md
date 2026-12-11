@@ -2,6 +2,10 @@
 
 本项目按实际提交时间记录主要功能变化，便于部署后确认版本内容。
 
+## v0.3.20 - 2026-12-11
+
+- 修复原生 `AutoAuth (cmd 3198)` 多节点拨号成功并取消单次拨号子上下文时，连带关闭已建立的 MMTLS 连接并导致 `sendApp` 触发 `context canceled` 的回归问题：在拨号成功切换到主会话前通过 `rebindContext` 将 MMTLS 客户端与底层连接超时监控重新绑定到外层会话上下文，避免中断保活请求。
+
 ## v0.3.19 - 2026-12-11
 
 - 修复腾讯手游助手（`gameassist`）凭据刷新与换票协议偏差：`/v3/syzs_refresh_token`、`/v3/syzs_check_login` 与 `/v3/get_user_info` 改为官方 `syzslogin` 业务与签名密钥；`login_buffer` 换取对齐官方 `/v3/syzs_get_wx_login_buffer_auth`（`syzslogin_auth`、`user_type=1`，兼容 `extInfo.listS` 与 `ext_info.list_s`）；统一将回调和请求中的 `loginType` 归一化为大写 `"WX"`。

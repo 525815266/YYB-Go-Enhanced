@@ -67,6 +67,33 @@ func (m *mmtlsClient) close() {
 	}
 }
 
+func (m *mmtlsClient) rebindContext(ctx context.Context, timeout time.Duration) error {
+	if m == nil || m.conn == nil {
+		return nil
+	}
+	if m.stopCancel != nil {
+		m.stopCancel()
+	}
+	if m.ctx != nil {
+		if err := m.ctx.Err(); err != nil {
+			_ = m.conn.Close()
+			m.stopCancel = nil
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		_ = m.conn.Close()
+		m.ctx = ctx
+		m.timeout = timeout
+		m.stopCancel = nil
+		return err
+	}
+	m.ctx = ctx
+	m.timeout = timeout
+	m.stopCancel = context.AfterFunc(ctx, func() { _ = m.conn.Close() })
+	return nil
+}
+
 func (m *mmtlsClient) feed(payload []byte) {
 	m.transcript = append(m.transcript, payload...)
 }

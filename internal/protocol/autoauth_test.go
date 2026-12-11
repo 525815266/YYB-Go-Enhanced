@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
+	"net"
 	"path/filepath"
 	"testing"
 	"time"
@@ -257,5 +258,45 @@ func TestPayloadInvalidationKeepsIndependentNativeRecovery(t *testing.T) {
 	}
 	if pool.hasNativeRecovery(ctx, acc.ID, "socks5://example.invalid:1080") {
 		t.Fatal("native recovery crossed proxy routes")
+	}
+}
+
+func TestMmtlsRebindContextSurvivesDialCancel(t *testing.T) {
+	sessionCtx, cancelSession := context.WithCancel(context.Background())
+	defer cancelSession()
+
+	attemptCtx, cancelAttempt := context.WithTimeout(sessionCtx, 2*time.Second)
+	clientConn, serverConn := net.Pipe()
+	defer clientConn.Close()
+	defer serverConn.Close()
+
+	mc := newMmtlsClient(attemptCtx, clientConn, 2*time.Second)
+	defer mc.close()
+
+	if err := mc.rebindContext(sessionCtx, 10*time.Second); err != nil {
+		t.Fatalf("rebindContext returned error: %v", err)
+	}
+	cancelAttempt()
+
+	if err := mc.ctx.Err(); err != nil {
+		t.Fatalf("mc.ctx canceled after attempt cancel: %v", err)
+	}
+
+	readErrCh := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 4)
+		_, err := serverConn.Read(buf)
+		readErrCh <- err
+	}()
+	if err := mc.sendRaw([]byte("ping")); err != nil {
+		t.Fatalf("sendRaw failed after attempt cancel: %v", err)
+	}
+	if err := <-readErrCh; err != nil {
+		t.Fatalf("peer read failed: %v", err)
+	}
+
+	cancelSession()
+	if err := mc.ctx.Err(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled after session cancel, got %v", err)
 	}
 }
