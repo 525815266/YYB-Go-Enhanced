@@ -230,15 +230,20 @@ func (p *Pool) requestLoginCode(ctx context.Context, st WmpfSession, appID strin
 	return map[string]any{"code": string(code), "errMsg": "login:ok"}, nil
 }
 
+func usesNativeRecovery(acc *store.WechatAccount) bool {
+	return acc != nil && (acc.SessionOnly() || ProviderOf(acc) == "ldplayer")
+}
+
 // Authorized accounts first try the saved-ticket path used before v0.2.50.
-// Rejected OAuth accounts may only use independent native recovery. A candidate
-// replaces the shared cache only after a nonempty code from the same target.
+// Rejected OAuth accounts and single-shot LDPlayer accounts recover via
+// independent native AutoAuth. A candidate replaces the shared cache only
+// after a nonempty code from the same target.
 func (p *Pool) RecoverCodeSession(ctx context.Context, acc *store.WechatAccount, appID, proxy string, fallback bool, original error, fetch func(context.Context) (string, error)) (map[string]any, error) {
 	device := p.deviceFor(ctx, acc)
 	var freshTicket string
 	var savedAppRejected bool
 	res, err := p.recoverCodeSession(ctx, acc, appID, proxy, original, func(ctx context.Context) (WmpfSession, map[string]any, error) {
-		if acc.SessionOnly() {
+		if usesNativeRecovery(acc) {
 			saved, err := p.nativeRecoveryState(ctx, acc.ID, proxy)
 			if err != nil {
 				return WmpfSession{}, nil, ErrCachedSessionUnavailable
@@ -294,7 +299,7 @@ func (p *Pool) RecoverPhoneSession(ctx context.Context, acc *store.WechatAccount
 	device := p.deviceFor(ctx, acc)
 	var freshTicket string
 	res, err := p.recoverSessionCommon(ctx, acc, appID, proxy, "phone", eventlog.OpGetPhoneNumber, false, false, original, func(ctx context.Context) (WmpfSession, map[string]any, error) {
-		if acc.SessionOnly() {
+		if usesNativeRecovery(acc) {
 			saved, err := p.nativeRecoveryState(ctx, acc.ID, proxy)
 			if err != nil {
 				return WmpfSession{}, nil, ErrCachedSessionUnavailable
@@ -404,7 +409,7 @@ func (p *Pool) recoverSessionCommon(ctx context.Context, acc *store.WechatAccoun
 	fail := func(err error) (map[string]any, error) {
 		return nil, &CodeSessionRecoveryError{Cause: errors.Join(original, err)}
 	}
-	if !IsApplicationRequestRejection(original) || acc == nil || acc.SessionOnly() && !p.hasNativeRecovery(ctx, acc.ID, proxy) {
+	if !IsApplicationRequestRejection(original) || acc == nil || usesNativeRecovery(acc) && !p.hasNativeRecovery(ctx, acc.ID, proxy) {
 		return nil, original
 	}
 	lock := p.codeLockFor(acc.ID)
@@ -424,7 +429,7 @@ func (p *Pool) recoverSessionCommon(ctx context.Context, acc *store.WechatAccoun
 	if !current.SameAuthorization(acc) {
 		return nil, store.ErrAccountAuthorizationChanged
 	}
-	if current.SessionOnly() && !p.hasNativeRecovery(ctx, current.ID, proxy) || current.Status != nil && *current.Status == "expired" {
+	if usesNativeRecovery(current) && !p.hasNativeRecovery(ctx, current.ID, proxy) || current.Status != nil && *current.Status == "expired" {
 		return nil, original
 	}
 	verified := checkVerified && p.sessionRecentlyVerified(ctx, current, proxy)

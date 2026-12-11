@@ -264,3 +264,68 @@ func TestAppIDDenyEndpointListsAndClears(t *testing.T) {
 		t.Fatal("cleared AppID still denied")
 	}
 }
+
+func TestH5CodePreSendManualAuth10FetchesFreshBufferWithoutOAuthRefresh(t *testing.T) {
+	app := newKeepAliveTestApp(t)
+	defer app.Close()
+	acc := insertKeepAliveTestAccount(t, app, "h5-presend-10", time.Now().Add(time.Hour))
+
+	refreshes := 0
+	app.refreshCredentials = func(context.Context, protocol.LoginBufferCredentials) (protocol.LoginBufferCredentials, error) {
+		refreshes++
+		return protocol.LoginBufferCredentials{}, errors.New("OAuth refresh must not run on H5 pre-send -10")
+	}
+	fetches := 0
+	app.fetchLoginBuffer = func(context.Context, protocol.LoginBufferCredentials) (string, error) {
+		fetches++
+		return "fresh-h5-buffer", nil
+	}
+	calls := 0
+	call := func(_ context.Context, target *store.WechatAccount, _ string, _ map[string]any, _ string, _ bool) (map[string]any, error) {
+		calls++
+		if calls == 1 {
+			return nil, &protocol.ManualAuthRejectedError{Code: -10}
+		}
+		if target.LoginBuffer != "fresh-h5-buffer" {
+			t.Fatalf("expected fresh login buffer on retry, got %q", target.LoginBuffer)
+		}
+		return map[string]any{"code": "h5-ok"}, nil
+	}
+
+	out := httptest.NewRecorder()
+	request := withWXOperation(httptest.NewRequest(http.MethodPost, "/wx/h5code",
+		strings.NewReader(fmt.Sprintf(`{"ref":"%d","app_id":"wx1234567890abcdef","payload":{"redirect_uri":"https://example.com/login"}}`, acc.ID))), eventlog.OpH5Code)
+	app.callWXApp(out, request, false, call)
+	if out.Code != http.StatusOK || calls != 2 || fetches != 1 || refreshes != 0 {
+		t.Fatalf("unexpected pre-send H5 recovery: http=%d calls=%d fetches=%d refreshes=%d body=%s", out.Code, calls, fetches, refreshes, out.Body.String())
+	}
+	stored, err := app.db.GetAccount(context.Background(), acc.ID)
+	if err != nil || accountStatus(stored) != "alive" {
+		t.Fatalf("account state changed unexpectedly: status=%s err=%v", accountStatus(stored), err)
+	}
+}
+
+func TestH5CodePostAttemptManualAuthNeverReplays(t *testing.T) {
+	app := newKeepAliveTestApp(t)
+	defer app.Close()
+	acc := insertKeepAliveTestAccount(t, app, "h5-postattempt-10", time.Now().Add(time.Hour))
+
+	fetches := 0
+	app.fetchLoginBuffer = func(context.Context, protocol.LoginBufferCredentials) (string, error) {
+		fetches++
+		return "should-not-fetch", nil
+	}
+	calls := 0
+	call := func(context.Context, *store.WechatAccount, string, map[string]any, string, bool) (map[string]any, error) {
+		calls++
+		return nil, &protocol.H5AuthorizationAttemptError{Cause: &protocol.ManualAuthRejectedError{Code: -10}}
+	}
+
+	out := httptest.NewRecorder()
+	request := withWXOperation(httptest.NewRequest(http.MethodPost, "/wx/h5code",
+		strings.NewReader(fmt.Sprintf(`{"ref":"%d","app_id":"wx1234567890abcdef","payload":{"redirect_uri":"https://example.com/login"}}`, acc.ID))), eventlog.OpH5Code)
+	app.callWXApp(out, request, false, call)
+	if out.Code != http.StatusBadGateway || calls != 1 || fetches != 0 {
+		t.Fatalf("post-attempt H5 failure replayed: http=%d calls=%d fetches=%d body=%s", out.Code, calls, fetches, out.Body.String())
+	}
+}

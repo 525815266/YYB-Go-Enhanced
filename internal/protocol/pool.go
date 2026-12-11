@@ -291,13 +291,49 @@ func (p *Pool) Invalidate(ctx context.Context, accountID int64, tcpProxy string)
 }
 
 // PrepareSession consumes a newly confirmed scan ticket while it is fresh and
-// persists the protocol state. It requests no application code and makes no
-// claim about the server accepting future business calls or long-term renewal.
+// establishes a protocol session via ManualAuth without reusing stale state.
+// It requests no application code and makes no claim about the server accepting
+// future business calls or long-term renewal.
 func (p *Pool) PrepareSession(ctx context.Context, acc *store.WechatAccount, proxy string, fallback bool) error {
-	_, err := p.run(ctx, acc.LoginBuffer, acc.ID, proxy, fallback, func(context.Context, WmpfSession) (map[string]any, error) {
-		return nil, nil
-	}, acc)
-	return err
+	if acc == nil || acc.LoginBuffer == "" {
+		return fmt.Errorf("login_buffer is empty")
+	}
+	err := p.prepareSessionRoute(ctx, acc, proxy, fallback)
+	if err == nil || proxy == "" || !fallback || errors.Is(err, store.ErrAccountAuthorizationChanged) {
+		return err
+	}
+	var rejected *ManualAuthRejectedError
+	if errors.As(err, &rejected) && rejected.Code == -10 {
+		return err
+	}
+	return p.prepareSessionRoute(ctx, acc, "", false)
+}
+
+func (p *Pool) prepareSessionRoute(ctx context.Context, acc *store.WechatAccount, tcpProxy string, fallbackDirect bool) error {
+	ctx, cancel := context.WithTimeout(ctx, p.cfg.LoginTimeout)
+	defer cancel()
+	lock := p.lockFor(fmt.Sprintf("%d\x00%s", acc.ID, tcpProxy))
+	if err := acquire(ctx, lock); err != nil {
+		return wrapTimeoutStage("account_lock", err)
+	}
+	defer release(lock)
+	current, err := p.db.GetAccount(ctx, acc.ID)
+	if err != nil {
+		return err
+	}
+	if !current.SameAuthorization(acc) {
+		return store.ErrAccountAuthorizationChanged
+	}
+	if err = acquire(ctx, p.loginSem); err != nil {
+		return wrapTimeoutStage("login_queue", err)
+	}
+	defer release(p.loginSem)
+	device := p.deviceFor(ctx, current)
+	st, err := p.loginAndSession(ctx, current.LoginBuffer, tcpProxy, fallbackDirect, device)
+	if err != nil {
+		return wrapTimeoutStage("longlink_login", err)
+	}
+	return p.db.PutSessionForAccount(ctx, current, st.Session.UIN, st.toBlob(), sessionExpiresAt(st, p.cfg.SessionTTL), tcpProxy)
 }
 
 func (p *Pool) invalidateExpected(ctx context.Context, accountID int64, proxy string, expected ...*store.WechatAccount) error {
@@ -342,7 +378,7 @@ func (p *Pool) run(ctx context.Context, loginBuffer string, accountID int64, tcp
 	if errors.As(err, &recovery) {
 		return nil, err
 	}
-	if tcpProxy != "" && fallbackDirect {
+	if tcpProxy != "" && fallbackDirect && !(len(expected) > 0 && ProviderOf(expected[0]) == "ldplayer" && !p.HasReusableSession(ctx, accountID, "")) {
 		st, err = p.state(ctx, loginBuffer, accountID, "", false, expected...)
 		if err != nil {
 			return nil, err
@@ -399,17 +435,24 @@ func (p *Pool) state(ctx context.Context, loginBuffer string, accountID int64, t
 	if len(expected) > 0 && !acc.SameAuthorization(expected[0]) {
 		return WmpfSession{}, store.ErrAccountAuthorizationChanged
 	}
-	if acc.SessionOnly() {
+	if acc.SessionOnly() || ProviderOf(acc) == "ldplayer" {
 		if saved, err := p.nativeRecoveryState(ctx, accountID, tcpProxy); err == nil {
 			restored, restoreErr := p.restoreNativeSession(ctx, acc, saved)
 			if restoreErr != nil {
 				return WmpfSession{}, &CodeSessionRecoveryError{Cause: restoreErr}
 			}
-			restored.CachedOnly = true
+			restored.CachedOnly = acc.SessionOnly()
 			restored.Device = device
 			return restored, nil
 		}
-		return WmpfSession{}, ErrCachedSessionUnavailable
+		if acc.SessionOnly() {
+			return WmpfSession{}, ErrCachedSessionUnavailable
+		}
+		if row, rowErr := p.db.GetSessionForRecovery(ctx, accountID, tcpProxy); rowErr == nil && row != nil {
+			// Single-shot LDPlayer ticket was already consumed on this route;
+			// never replay ManualAuth with it once native state is exhausted.
+			return WmpfSession{}, ErrCachedSessionUnavailable
+		}
 	}
 	// Valid account credentials use saved-ticket login first, as in v0.2.49.
 	// Do not let an optional native recovery failure mask that usable path.

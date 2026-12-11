@@ -137,6 +137,7 @@ type App struct {
 	exchangeAuthCode   func(context.Context, string) (protocol.LoginBufferResult, error)
 	fetchUserInfo      func(context.Context, protocol.LoginBufferCredentials) (map[string]any, error)
 	prepareScanSession func(context.Context, *store.WechatAccount, string, bool) error
+	renewNativeSession func(context.Context, *store.WechatAccount, string, time.Duration, time.Duration, bool) (bool, error)
 	qinglong           *qingLongClient
 	auth               *auth.Store
 	notifier           *offlineNotifier
@@ -1615,7 +1616,10 @@ func (a *App) invokeWXApp(ctx context.Context, acc *store.WechatAccount, appID s
 		return nil, store.ErrAccountAuthorizationChanged
 	}
 	if acc.SessionOnly() {
-		if errors.Is(callErr, protocol.ErrCachedSessionUnavailable) {
+		var aaRejected *protocol.AutoAuthRejectedError
+		nativeExpired := errors.Is(callErr, protocol.ErrCachedSessionUnavailable) ||
+			(errors.As(callErr, &aaRejected) && aaRejected.Stage == "business" && aaRejected.Code == -13 && !a.pool.HasReusableSession(ctx, acc.ID, proxyValue))
+		if nativeExpired {
 			applied, err := a.db.ApplyCredentialRefresh(ctx, acc, "", nil, "expired")
 			if err != nil {
 				return nil, err
@@ -1630,6 +1634,20 @@ func (a *App) invokeWXApp(ctx context.Context, acc *store.WechatAccount, appID s
 		return nil, callErr
 	}
 	if protocol.ProviderOf(acc) == "ldplayer" {
+		var aaRejected *protocol.AutoAuthRejectedError
+		nativeExhausted := errors.Is(callErr, protocol.ErrCachedSessionUnavailable) ||
+			(errors.As(callErr, &aaRejected) && aaRejected.Stage == "business" && aaRejected.Code == -13 && !a.pool.HasReusableSession(ctx, acc.ID, proxyValue))
+		if nativeExhausted {
+			applied, err := a.db.ApplyCredentialRefresh(ctx, acc, "", nil, "expired")
+			if err != nil {
+				return nil, err
+			}
+			if !applied {
+				return nil, store.ErrAccountAuthorizationChanged
+			}
+			a.notifyOffline(acc, "expired", callErr)
+			return nil, accountExpiredError{accountID: acc.ID, openid: acc.OpenID, cause: callErr}
+		}
 		var ticket *protocol.ManualAuthRejectedError
 		if errors.As(callErr, &ticket) && ticket.Code == -10 {
 			// There is no verified ticket reissue endpoint for LDPlayer. Do not
@@ -1650,6 +1668,28 @@ func (a *App) invokeWXApp(ctx context.Context, acc *store.WechatAccount, appID s
 		}
 	}
 	if op == eventlog.OpH5Code {
+		// Before any H5 authorization request has been sent, a stale saved
+		// login_buffer returning ManualAuth -10 can safely fetch one fresh
+		// login_buffer without rotating OAuth credentials (#178). Once an H5
+		// attempt has started (H5AuthorizationAttemptError), never replay.
+		var h5Attempt *protocol.H5AuthorizationAttemptError
+		var manualRejected *protocol.ManualAuthRejectedError
+		if ctx.Err() == nil && !errors.As(callErr, &h5Attempt) && errors.As(callErr, &manualRejected) && manualRejected.Code == -10 {
+			if !a.pool.AllowLogin(acc.ID, protocol.ProviderOf(acc)) {
+				return nil, errors.Join(callErr, errLoginBudget)
+			}
+			buffer, bufferErr := a.fetchAccountLoginBuffer(ctx, acc)
+			if bufferErr != nil {
+				return nil, errors.Join(callErr, fmt.Errorf("fetch fresh login buffer: %w", bufferErr))
+			}
+			fresh := *acc
+			fresh.LoginBuffer = buffer
+			result, retryErr := call(ctx, &fresh, appID, payload, proxyValue, fallbackDirect)
+			if retryErr != nil {
+				return nil, errors.Join(callErr, fmt.Errorf("retry with fresh login buffer: %w", retryErr))
+			}
+			return result, nil
+		}
 		// An H5 authorization confirmation can issue a one-time code, so a
 		// failed request is never replayed after a forced refresh and never
 		// touches the account's credentials: whatever happened upstream is

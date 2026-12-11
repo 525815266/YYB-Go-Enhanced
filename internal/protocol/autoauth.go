@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
+	"strconv"
 	"time"
 
 	"yyb_go/internal/eventlog"
@@ -59,6 +61,72 @@ func (p *Pool) nativeRecoveryState(ctx context.Context, accountID int64, proxy s
 	}
 	saved.recoveryRow = row
 	return saved, nil
+}
+
+func (p *Pool) HasNativeRecovery(ctx context.Context, accountID int64, proxy string) bool {
+	return p.hasNativeRecovery(ctx, accountID, proxy)
+}
+
+func nativeSessionDue(saved WmpfSession, now time.Time, maxAge, pskAhead time.Duration) bool {
+	if !saved.AutoAuth.usable() {
+		return false
+	}
+	if maxAge > 0 && (saved.recoveryRow == nil || saved.recoveryRow.UpdatedAt <= 0 || now.Sub(time.Unix(saved.recoveryRow.UpdatedAt, 0)) >= maxAge) {
+		return true
+	}
+	if pskAhead > 0 && saved.PSK.ExpiredAt > 0 && now.Add(pskAhead).Unix() >= saved.PSK.ExpiredAt {
+		return true
+	}
+	return false
+}
+
+func (p *Pool) NativeSessionNeedsRenewal(ctx context.Context, accountID int64, proxy string, now time.Time, maxAge, pskAhead time.Duration) bool {
+	saved, err := p.nativeRecoveryState(ctx, accountID, proxy)
+	if err != nil {
+		return false
+	}
+	return nativeSessionDue(saved, now, maxAge, pskAhead)
+}
+
+// RenewNativeSession proactively rotates an eligible native AutoAuth session
+// and refreshes its short-lived MMTLS/AppSession keys under the same account
+// locks used by reactive recovery.
+func (p *Pool) RenewNativeSession(ctx context.Context, acc *store.WechatAccount, proxy string, maxAge, pskAhead time.Duration, force bool) (bool, error) {
+	if acc == nil {
+		return false, ErrCachedSessionUnavailable
+	}
+	codeLock := p.codeLockFor(acc.ID)
+	if err := acquire(ctx, codeLock); err != nil {
+		return false, wrapTimeoutStage("account_lock", err)
+	}
+	defer release(codeLock)
+	stateLock := p.lockFor(fmt.Sprintf("%d\x00%s", acc.ID, proxy))
+	if err := acquire(ctx, stateLock); err != nil {
+		return false, wrapTimeoutStage("account_lock", err)
+	}
+	defer release(stateLock)
+	current, err := p.db.GetAccount(ctx, acc.ID)
+	if err != nil {
+		return false, err
+	}
+	if current.Status != nil && *current.Status == "expired" {
+		return false, ErrCachedSessionUnavailable
+	}
+	if !current.SameAuthorization(acc) {
+		return false, store.ErrAccountAuthorizationChanged
+	}
+	saved, err := p.nativeRecoveryState(ctx, current.ID, proxy)
+	if err != nil {
+		return false, ErrCachedSessionUnavailable
+	}
+	if !force && !nativeSessionDue(saved, time.Now(), maxAge, pskAhead) {
+		return false, nil
+	}
+	if _, err := p.restoreNativeSession(ctx, current, saved); err != nil {
+		return false, err
+	}
+	p.clearStaleSavedTicket(current.ID, proxy)
+	return true, nil
 }
 
 func (p *Pool) hasNativeRecovery(ctx context.Context, accountID int64, proxy string) bool {
@@ -179,8 +247,9 @@ func parseAutoAuthResponse(packet shortlinkPacket, saved WmpfSession, temp *manu
 	return saved, nil
 }
 
-// Connect once, send once. In particular, never retry a rotating AutoKey on
-// another node after an ambiguous send/receive failure.
+// Connect first across up to 3 LongLink candidates without consuming the
+// rotating AutoKey on dial failures; once connected, consume and send strictly
+// once. Never retry a rotating AutoKey after an ambiguous send/receive failure.
 func (p *Pool) autoAuthSession(ctx context.Context, saved WmpfSession, consume func() error) (WmpfSession, error) {
 	temp := &manualAuthTemp{}
 	body, err := buildAutoAuth(saved, temp)
@@ -191,9 +260,28 @@ func (p *Pool) autoAuthSession(ctx context.Context, saved WmpfSession, consume f
 	if err != nil || len(targets) == 0 {
 		return WmpfSession{}, errors.New("native autoauth target unavailable")
 	}
-	mc, err := connectMmtls(ctx, targets[0], p.cfg.LoginTimeout, saved.TCPProxy, false)
-	if err != nil {
-		return WmpfSession{}, err
+	candidates := longlinkLoginTargets(targets, 3)
+	dialCtx, cancelDial := context.WithTimeout(ctx, p.cfg.LoginTimeout)
+	defer cancelDial()
+	var mc *mmtlsClient
+	var dialErrs []error
+	for i, target := range candidates {
+		deadline, _ := dialCtx.Deadline()
+		attemptTimeout := time.Until(deadline) / time.Duration(len(candidates)-i)
+		if attemptTimeout <= 0 {
+			attemptTimeout = time.Second
+		}
+		attemptCtx, cancelAttempt := context.WithTimeout(dialCtx, attemptTimeout)
+		conn, dialErr := connectMmtls(attemptCtx, target, attemptTimeout, saved.TCPProxy, false)
+		cancelAttempt()
+		if dialErr == nil {
+			mc = conn
+			break
+		}
+		dialErrs = append(dialErrs, fmt.Errorf("candidate %d/%d %s: %w", i+1, len(candidates), net.JoinHostPort(target.IP, strconv.Itoa(target.Port)), dialErr))
+	}
+	if mc == nil {
+		return WmpfSession{}, fmt.Errorf("native autoauth connect failed: %w", errors.Join(dialErrs...))
 	}
 	defer mc.close()
 	if err = consume(); err != nil {

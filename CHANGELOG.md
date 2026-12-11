@@ -2,8 +2,14 @@
 
 本项目按实际提交时间记录主要功能变化，便于部署后确认版本内容。
 
-## 未发布
+## v0.3.19 - 2026-12-11
 
+- 修复腾讯手游助手（`gameassist`）凭据刷新与换票协议偏差：`/v3/syzs_refresh_token`、`/v3/syzs_check_login` 与 `/v3/get_user_info` 改为官方 `syzslogin` 业务与签名密钥；`login_buffer` 换取对齐官方 `/v3/syzs_get_wx_login_buffer_auth`（`syzslogin_auth`、`user_type=1`，兼容 `extInfo.listS` 与 `ext_info.list_s`）；统一将回调和请求中的 `loginType` 归一化为大写 `"WX"`。
+- 修复雷电模拟器（`ldplayer`）与 `session_only` 原生会话保活机制（关联 #188、#191）：
+  - `alive` 状态的雷电账号在缓存会话过期或应用层 `-14` 时优先走原生 `AutoAuth (cmd 3198)` 恢复，不再重放已消费的一次性票据触发 `-10` 降级与 409；
+  - 后台保活循环新增按 18 小时周期（或 PSK 剩余不足 24 小时）主动轮换 `ldplayer` 与持有效密钥的 `session_only` 账号（跳过短租期 `api` 动态代理，避免在编队中长期闲置导致 `AutoAuthKey` 过期 `-13`）；
+  - 扫码确认 `PrepareSession` 改为直接执行全新 `ManualAuth`，`AutoAuth` 支持在消费轮换密钥前按最多 3 个 LongLink 节点拨号容错。
+- 修复 `/wx/h5code` 与 `/wx/oauth` 在未发出 H5 请求前因旧 `login_buffer` 触发 `ManualAuth -10` 时直接返回 502 的问题（#178）：在确认未发生 `H5AuthorizationAttemptError` 时仅重拉一次 `login_buffer` 重试，不触碰 OAuth 凭据或账号状态；已发出 H5 授权请求后的失败继续严格禁止重放。
 - 修复青龙「全部脚本」漏掉本仓库 `_main/scripts` 目录中的定时任务（#193）。兼容旧目录配置，按任务的实际路径创建托管任务。
 - 太平洋碳普惠脚本在商家登录缺少密钥或加密响应时显示明确错误（#192），登录失败日志及任务通知省略商家登录响应内容。
 

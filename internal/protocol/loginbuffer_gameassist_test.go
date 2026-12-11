@@ -11,24 +11,27 @@ import (
 	"time"
 )
 
-// GameAssist shares the YYB login-buffer request path end to end; only the
-// provider marker differs, so the gateway sees the identical pc_yyb_auth call.
+// GameAssist exchanges login_buffer via /v3/syzs_get_wx_login_buffer_auth
+// under syzslogin_auth with user_type=1 and camelCase extInfo.listS payloads.
 func TestFetchLoginBufferAcceptsGameAssistProvider(t *testing.T) {
 	client := NewLoginBufferClientWithHTTPClient(&http.Client{Transport: loginBufferRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.String() != loginBufferURL {
+		if req.URL.String() != syzsLoginBufferURL {
 			t.Fatalf("unexpected endpoint: %s", req.URL)
 		}
-		if req.Header.Get("Ual-Access-Businessid") != loginBusinessID {
-			t.Fatal("expected pc_yyb_auth business header")
+		if req.Header.Get("Ual-Access-Businessid") != syzsAuthBusinessID {
+			t.Fatal("expected syzslogin_auth business header")
 		}
 		body, _ := io.ReadAll(req.Body)
-		if want := sign(string(body), req.Header.Get("Ual-Access-Nonce"), req.Header.Get("Ual-Access-Timestamp"), loginAccessKey); req.Header.Get("Ual-Access-Signature") != want {
+		if want := sign(string(body), req.Header.Get("Ual-Access-Nonce"), req.Header.Get("Ual-Access-Timestamp"), syzsAuthAccessKey); req.Header.Get("Ual-Access-Signature") != want {
 			t.Fatal("signature mismatch")
+		}
+		if !strings.Contains(string(body), `"user_type":{"value":[1]}`) {
+			t.Fatalf("expected user_type=1 in payload: %s", string(body))
 		}
 		if cookie := req.Header.Get("Cookie"); cookie != "openid=o-ga; accesstoken=1_ga; refreshtoken=1_gar" {
 			t.Fatalf("unexpected cookie header: %s", cookie)
 		}
-		return credentialTestResponse(`{"code":0,"ext_info":{"list_s":{"login_buffer":{"value":["CgUIARICGhoEMTIzNA=="]}}}}`), nil
+		return credentialTestResponse(`{"code":0,"extInfo":{"listS":{"login_buffer":{"value":["CgUIARICGhoEMTIzNA=="]}}}}`), nil
 	})}, time.Second)
 	creds := LoginBufferCredentials{Provider: "gameassist", OpenID: "o-ga", AccessToken: "1_ga", RefreshToken: "1_gar"}
 	buffer, err := client.FetchLoginBuffer(context.Background(), creds)
@@ -54,7 +57,7 @@ func (g *syzsGateway) RoundTrip(req *http.Request) (*http.Response, error) {
 		g.t.Fatalf("%s sent business %q, want %q", req.URL, got, syzsBusinessID)
 	}
 	body, _ := io.ReadAll(req.Body)
-	if want := sign(string(body), req.Header.Get("Ual-Access-Nonce"), req.Header.Get("Ual-Access-Timestamp"), ""); req.Header.Get("Ual-Access-Signature") != want {
+	if want := sign(string(body), req.Header.Get("Ual-Access-Nonce"), req.Header.Get("Ual-Access-Timestamp"), syzsAccessKey); req.Header.Get("Ual-Access-Signature") != want {
 		g.t.Fatalf("%s signature mismatch", req.URL)
 	}
 	var sent struct {
@@ -183,8 +186,23 @@ func TestRefreshCredentialsAppStoreStaysOnPcYYB(t *testing.T) {
 		}
 		return credentialTestResponse(`{"code":0,"user_info":{"open_id":"o-as","access_token":"1_new","refresh_token":"1_newr","expires_in":7200}}`), nil
 	})}, time.Second)
-	fresh, err := client.RefreshCredentials(context.Background(), LoginBufferCredentials{OpenID: "o-as", AccessToken: "1_as", RefreshToken: "1_asr", LoginType: "WX"})
-	if err != nil || fresh.AccessToken != "1_new" {
+	if fresh, err := client.RefreshCredentials(context.Background(), LoginBufferCredentials{OpenID: "o-as", AccessToken: "1_as", RefreshToken: "1_asr", LoginType: "WX"}); err != nil || fresh.AccessToken != "1_new" {
 		t.Fatalf("appstore refresh = %+v, %v", fresh, err)
+	}
+}
+
+func TestRefreshCredentialsGameAssistNormalizesLowercaseLoginType(t *testing.T) {
+	gw := &syzsGateway{t: t, reply: map[string]string{
+		syzsRefreshURL: `{"code":0,"msg":"RC_SUCCESS","userInfo":{"openId":"o-ga","accessToken":"1_new","refreshToken":"1_newr","loginType":"WX","expiresIn":7200}}`,
+	}}
+	client := NewLoginBufferClientWithHTTPClient(&http.Client{Transport: gw}, time.Second)
+	creds := gameAssistCreds()
+	creds.LoginType = "wx"
+	fresh, err := client.RefreshCredentials(context.Background(), creds)
+	if err != nil {
+		t.Fatalf("gameassist refresh with lowercase loginType failed: %v", err)
+	}
+	if gw.sent[0]["loginType"] != "WX" || fresh.LoginType != "WX" {
+		t.Fatalf("loginType not normalized to uppercase WX: sent=%q got=%q", gw.sent[0]["loginType"], fresh.LoginType)
 	}
 }

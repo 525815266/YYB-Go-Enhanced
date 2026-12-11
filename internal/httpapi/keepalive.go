@@ -19,6 +19,9 @@ import (
 const (
 	keepAliveRetryBackoff        = 5 * time.Minute
 	keepAliveExpiredRetryBackoff = 15 * time.Minute
+	nativeKeepAliveInterval      = 18 * time.Hour
+	nativeKeepAlivePSKAhead      = 24 * time.Hour
+	nativeKeepAliveBackoff       = 30 * time.Minute
 )
 
 // What the events that report a death say about the account's last requests: the
@@ -59,6 +62,10 @@ func (a *App) keepAliveLoop(ctx context.Context) {
 }
 
 func (a *App) refreshDueAccounts(ctx context.Context) {
+	a.refreshDueAccountsAt(ctx, time.Now())
+}
+
+func (a *App) refreshDueAccountsAt(ctx context.Context, now time.Time) {
 	accounts, err := a.db.ListAccounts(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -74,10 +81,30 @@ accountsLoop:
 		if ctx.Err() != nil {
 			break accountsLoop
 		}
-		if accountStatus(acc) == "expired" || acc.SessionOnly() {
+		if accountStatus(acc) == "expired" {
 			continue
 		}
-		if a.keepAliveShouldSkip(ctx, acc, time.Now()) {
+		if acc.SessionOnly() || protocol.ProviderOf(acc) == "ldplayer" {
+			routeProxy, due := a.resolveNativeKeepAliveRoute(ctx, acc, now)
+			if !due {
+				continue
+			}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				break accountsLoop
+			}
+			wg.Add(1)
+			go func(acc *store.WechatAccount, routeProxy string) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				accountCtx, cancel := context.WithTimeout(ctx, keepAliveAccountTimeout(a.cfg.RequestTimeout))
+				defer cancel()
+				a.runNativeKeepAlive(accountCtx, acc, routeProxy)
+			}(acc, routeProxy)
+			continue
+		}
+		if a.keepAliveShouldSkip(ctx, acc, now) {
 			continue
 		}
 		select {
@@ -121,6 +148,81 @@ accountsLoop:
 	wg.Wait()
 }
 
+func (a *App) resolveNativeKeepAliveRoute(ctx context.Context, acc *store.WechatAccount, now time.Time) (string, bool) {
+	if acc == nil || accountStatus(acc) == "expired" {
+		return "", false
+	}
+	if !acc.SessionOnly() && protocol.ProviderOf(acc) != "ldplayer" {
+		return "", false
+	}
+	if setting, err := a.db.AccountProxySettingOrDefault(ctx, acc.ID); err == nil && setting.Mode == "api" {
+		return "", false
+	}
+	if a.keepAliveInBackoff(acc.ID, now) {
+		return "", false
+	}
+	proxyValue, fallbackDirect, err := a.resolveWXAppProxy(ctx, acc.ID)
+	if err != nil {
+		return "", false
+	}
+	if a.pool.HasNativeRecovery(ctx, acc.ID, proxyValue) {
+		return proxyValue, a.pool.NativeSessionNeedsRenewal(ctx, acc.ID, proxyValue, now, nativeKeepAliveInterval, nativeKeepAlivePSKAhead)
+	}
+	if proxyValue != "" && fallbackDirect && a.pool.HasNativeRecovery(ctx, acc.ID, "") {
+		return "", a.pool.NativeSessionNeedsRenewal(ctx, acc.ID, "", now, nativeKeepAliveInterval, nativeKeepAlivePSKAhead)
+	}
+	return "", false
+}
+
+func (a *App) runNativeKeepAlive(ctx context.Context, acc *store.WechatAccount, routeProxy string) {
+	renew := a.renewNativeSession
+	if renew == nil {
+		renew = a.pool.RenewNativeSession
+	}
+	renewed, err := renew(ctx, acc, routeProxy, nativeKeepAliveInterval, nativeKeepAlivePSKAhead, false)
+	if err != nil {
+		fields := eventlog.ForAccount(acc)
+		fields.Rejections = eventRejections(err)
+		a.events.Emit("keepalive.native_failed", fields)
+		var aaRejected *protocol.AutoAuthRejectedError
+		if errors.As(err, &aaRejected) && aaRejected.Stage == "business" && aaRejected.Code == -13 && !a.pool.HasReusableSession(ctx, acc.ID, routeProxy) {
+			applied, saveErr := a.db.ApplyCredentialRefresh(ctx, acc, "", nil, "expired")
+			if saveErr == nil && applied {
+				a.invalidateProxyLease(acc.ID)
+				a.clearKeepAliveRetry(acc.ID)
+				a.notifyOffline(acc, "expired", err)
+				fields.Recent = a.events.Recent(acc.ID, deathContextWindow, deathContextMax)
+				a.events.Emit("account.expired", fields)
+			}
+			return
+		}
+		a.setKeepAliveRetry(acc.ID, time.Now().Add(nativeKeepAliveBackoff))
+		if ctx.Err() == nil {
+			log.Printf("keepalive: account id=%d native session refresh failed: %v", acc.ID, err)
+		}
+		return
+	}
+	a.clearKeepAliveRetry(acc.ID)
+	if renewed {
+		a.events.Emit("keepalive.native_renewed", eventlog.ForAccount(acc))
+		log.Printf("keepalive: account id=%d native session renewed", acc.ID)
+	}
+}
+
+func (a *App) keepAliveInBackoff(accountID int64, now time.Time) bool {
+	a.keepAliveRetryMu.Lock()
+	defer a.keepAliveRetryMu.Unlock()
+	retryAt, ok := a.keepAliveRetryAt[accountID]
+	if !ok {
+		return false
+	}
+	if !now.Before(retryAt) {
+		delete(a.keepAliveRetryAt, accountID)
+		return false
+	}
+	return true
+}
+
 func (a *App) keepAliveShouldSkip(ctx context.Context, acc *store.WechatAccount, now time.Time) bool {
 	// Dynamic provider endpoints are short leases. Refreshing credentials from
 	// a newly allocated IP cannot preserve the account session and only adds
@@ -135,17 +237,7 @@ func (a *App) keepAliveShouldSkip(ctx context.Context, acc *store.WechatAccount,
 	if !credentialsDueForRefresh(protocol.CredentialsFromMap(acc.Credentials), now, ahead) {
 		return true
 	}
-	a.keepAliveRetryMu.Lock()
-	defer a.keepAliveRetryMu.Unlock()
-	retryAt, ok := a.keepAliveRetryAt[acc.ID]
-	if !ok {
-		return false
-	}
-	if !now.Before(retryAt) {
-		delete(a.keepAliveRetryAt, acc.ID)
-		return false
-	}
-	return true
+	return a.keepAliveInBackoff(acc.ID, now)
 }
 
 func (a *App) setKeepAliveRetry(accountID int64, retryAt time.Time) {

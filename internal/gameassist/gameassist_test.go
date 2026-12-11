@@ -189,6 +189,25 @@ func TestRandomStateIsNumeric(t *testing.T) {
 	}
 }
 
+func TestExchangeNormalizesLowercaseLoginType(t *testing.T) {
+	parsed, err := parseExchange([]byte(`{"openId":"o-lc","accessToken":"1_lc","loginType":"wx"}`))
+	if err != nil || parsed.LoginType != "WX" {
+		t.Fatalf("parseExchange did not normalize loginType: %+v err=%v", parsed, err)
+	}
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		h := http.Header{}
+		h.Add("Set-Cookie", "openid=o-cookie; Path=/")
+		h.Add("Set-Cookie", "accesstoken=1-cookie; Path=/")
+		h.Add("Set-Cookie", "logintype=wx; Path=/")
+		h.Add("Set-Cookie", "expires_in=7200; Path=/")
+		return &http.Response{StatusCode: 200, Header: h, Request: r, Body: io.NopCloser(strings.NewReader("<html>ok</html>"))}, nil
+	})}
+	c, err := ExchangeCode(context.Background(), client, "code", "12.34")
+	if err != nil || c.LoginType != "WX" {
+		t.Fatalf("cookie exchange did not normalize loginType: %+v err=%v", c, err)
+	}
+}
+
 func itoa(n int64) string {
 	return strconv.FormatInt(n, 10)
 }

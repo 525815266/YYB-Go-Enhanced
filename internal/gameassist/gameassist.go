@@ -146,6 +146,10 @@ func ExchangeCode(ctx context.Context, client *http.Client, code, state string) 
 		fillFromHTML(&creds, data)
 	}
 	if creds.Validate() == nil {
+		creds.LoginType = normalizeLoginType(creds.LoginType)
+		if creds.LoginType == "" {
+			creds.LoginType = "WX"
+		}
 		if creds.ExpiresAt == 0 {
 			creds.ExpiresIn = DefaultRefreshInterval
 			creds.ExpiresAt = time.Now().Unix() + creds.ExpiresIn
@@ -205,7 +209,7 @@ func parseExchange(data []byte) (Credentials, error) {
 		OpenID:       decodeString(body, "openId", "open_id"),
 		AccessToken:  decodeString(body, "accessToken", "access_token"),
 		RefreshToken: decodeString(body, "refreshToken", "refresh_token"),
-		LoginType:    decodeString(body, "loginType", "login_type"),
+		LoginType:    normalizeLoginType(decodeString(body, "loginType", "login_type")),
 		Nickname:     decodeString(body, "username", "nickname", "nickName"),
 		Scope:        decodeString(body, "scope"),
 	}
@@ -357,6 +361,10 @@ func (c *Credentials) fillFromCookies(jar http.CookieJar, rawURL string) {
 	}
 }
 
+func normalizeLoginType(s string) string {
+	return strings.ToUpper(strings.TrimSpace(s))
+}
+
 // fillFromCookie applies one callback cookie. Values may be URL-encoded by
 // the gateway (observed scope with %2C); decode tolerantly.
 func (c *Credentials) fillFromCookie(name, value string) {
@@ -379,7 +387,7 @@ func (c *Credentials) fillFromCookie(name, value string) {
 		}
 	case "logintype":
 		if c.LoginType == "" {
-			c.LoginType = value
+			c.LoginType = normalizeLoginType(value)
 		}
 	case "nickname":
 		if c.Nickname == "" {

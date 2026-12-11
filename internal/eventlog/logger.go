@@ -49,6 +49,8 @@ var catalog = map[string]definition{
 	"protocol.native_incomplete": {"protocol", "warn", "密钥已保存，传输状态尚未恢复"},
 	"keepalive.failed":           {"keepalive", "error", "后台凭据续期失败"},
 	"keepalive.renewed":          {"keepalive", "info", "后台凭据续期完成"},
+	"keepalive.native_failed":    {"keepalive", "error", "后台原生会话续期失败"},
+	"keepalive.native_renewed":   {"keepalive", "info", "后台原生会话续期完成"},
 	"account.expired":            {"account", "warn", "账号授权失效，需重新扫码"},
 	"account.scanned":            {"account", "info", "扫码授权已保存"},
 	"account.session_prepared":   {"account", "info", "扫码协议会话已建立并保存，长期恢复仍待验证"},

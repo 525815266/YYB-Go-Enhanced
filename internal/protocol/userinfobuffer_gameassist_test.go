@@ -11,7 +11,13 @@ import (
 // user-info endpoint rejects them the caller still gets the locally captured
 // profile instead of an error, mirroring the native-channel behavior.
 func TestFetchUserInfoGameAssistFallsBackToLocalProfile(t *testing.T) {
-	client := NewLoginBufferClientWithHTTPClient(&http.Client{Transport: loginBufferRoundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := NewLoginBufferClientWithHTTPClient(&http.Client{Transport: loginBufferRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() != syzsUserInfoURL || req.Header.Get("Ual-Access-Businessid") != syzsBusinessID {
+			t.Fatalf("unexpected gameassist userinfo request: %s (%s)", req.URL, req.Header.Get("Ual-Access-Businessid"))
+		}
+		if want := sign("", req.Header.Get("Ual-Access-Nonce"), req.Header.Get("Ual-Access-Timestamp"), syzsAccessKey); req.Header.Get("Ual-Access-Signature") != want {
+			t.Fatal("userinfo signature mismatch")
+		}
 		return credentialTestResponse(`{"code":-109,"msg":"RC_PARAMS_INVALID"}`), nil
 	})}, time.Second)
 	creds := LoginBufferCredentials{Provider: "gameassist", OpenID: "o-ga", AccessToken: "1_ga", Nickname: "助手用户", LoginType: "WX"}

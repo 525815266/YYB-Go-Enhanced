@@ -57,13 +57,18 @@ const (
 
 	// GameAssist credentials are issued under the syzslogin business and are
 	// refreshed and checked on their own v3 endpoints. The official client calls
-	// exactly these (clogin_backend_syzs.cc, FetchCheckLogin and RefrashToken);
-	// the pc_yyb endpoints above refresh against the wrong WeChat application and
-	// answer "invalid refresh_token" once the access token has lapsed. The gateway
-	// answers a business it does not know with an empty HTTP 400.
-	syzsRefreshURL    = yybHost + "/v3/syzs_refresh_token"
-	syzsCheckLoginURL = yybHost + "/v3/syzs_check_login"
-	syzsBusinessID    = "syzslogin"
+	// /v3/syzs_refresh_token and /v3/syzs_check_login signed with syzsAccessKey,
+	// and exchanges login_buffer via /v3/syzs_get_wx_login_buffer_auth under
+	// syzslogin_auth (user_type=1). The gateway validates loginType strictly as
+	// uppercase ("WX").
+	syzsLoginBufferURL = yybHost + "/v3/syzs_get_wx_login_buffer_auth"
+	syzsRefreshURL     = yybHost + "/v3/syzs_refresh_token"
+	syzsCheckLoginURL  = yybHost + "/v3/syzs_check_login"
+	syzsUserInfoURL    = yybHost + "/v3/get_user_info"
+	syzsBusinessID     = "syzslogin"
+	syzsAccessKey      = "syzslogin"
+	syzsAuthBusinessID = "syzslogin_auth"
+	syzsAuthAccessKey  = "b33c215aeed11ecafdd81f1aaafee732"
 )
 
 type LoginBufferCredentials struct {
@@ -127,7 +132,7 @@ func CredentialsFromMap(m map[string]any) LoginBufferCredentials {
 		RefreshToken:           stringFromMap(m, "refreshtoken"),
 		RefreshTokenObservedAt: int64FromMap(m, "refresh_token_observed_at"),
 		RefreshBusinessID:      stringFromMap(m, "refresh_business_id"),
-		LoginType:              defaultString(stringFromMap(m, "logintype"), "WX"),
+		LoginType:              normalizeLoginType(stringFromMap(m, "logintype")),
 		Nickname:               stringFromMap(m, "nickname"),
 		ExpiresAt:              expiresAt,
 		ExpiresIn:              expiresIn,
@@ -148,7 +153,7 @@ func (c LoginBufferCredentials) ToMap() map[string]any {
 		"refreshtoken":              c.RefreshToken,
 		"refresh_token_observed_at": c.RefreshTokenObservedAt,
 		"refresh_business_id":       c.RefreshBusinessID,
-		"logintype":                 defaultString(c.LoginType, "WX"),
+		"logintype":                 normalizeLoginType(c.LoginType),
 		"nickname":                  c.Nickname,
 		"expires_at":                c.ExpiresAt,
 		"expires_in":                expiresIn,
@@ -240,6 +245,10 @@ func (c *LoginBufferClient) FetchLoginBuffer(ctx context.Context, creds LoginBuf
 	if creds.Provider != "" && creds.Provider != "appstore" && creds.Provider != "gameassist" && creds.Provider != "qbbrowser" {
 		return "", fmt.Errorf("unsupported credential provider %q", creds.Provider)
 	}
+	endpoint, business, accessKey, userType := loginBufferURL, loginBusinessID, loginAccessKey, 0
+	if creds.Provider == "gameassist" {
+		endpoint, business, accessKey, userType = syzsLoginBufferURL, syzsAuthBusinessID, syzsAuthAccessKey, 1
+	}
 	body, err := json.Marshal(loginBufferRequest{
 		ExtInfo: loginExtInfo{
 			ListS: loginListS{
@@ -247,7 +256,7 @@ func (c *LoginBufferClient) FetchLoginBuffer(ctx context.Context, creds LoginBuf
 				UserID:      loginValueString{Value: []string{creds.OpenID}},
 				AccessToken: loginValueString{Value: []string{creds.AccessToken}},
 			},
-			ListI: loginListI{UserType: loginValueInt{Value: []int{0}}},
+			ListI: loginListI{UserType: loginValueInt{Value: []int{userType}}},
 		},
 	})
 	if err != nil {
@@ -255,12 +264,12 @@ func (c *LoginBufferClient) FetchLoginBuffer(ctx context.Context, creds LoginBuf
 	}
 	ts, nonce := timestampMS(), nonce4()
 	var data loginCredentialResponse
-	if err = c.requestJSON(ctx, http.MethodPost, loginBufferURL, body, map[string]string{
+	if err = c.requestJSON(ctx, http.MethodPost, endpoint, body, map[string]string{
 		"Content-Type":          "application/json",
-		"Ual-Access-Businessid": loginBusinessID,
+		"Ual-Access-Businessid": business,
 		"Ual-Access-Timestamp":  ts,
 		"Ual-Access-Nonce":      nonce,
-		"Ual-Access-Signature":  sign(string(body), nonce, ts, loginAccessKey),
+		"Ual-Access-Signature":  sign(string(body), nonce, ts, accessKey),
 		"Cookie":                fmt.Sprintf("openid=%s; accesstoken=%s; refreshtoken=%s", creds.OpenID, creds.AccessToken, creds.RefreshToken),
 	}, &data); err != nil {
 		return "", err
@@ -272,7 +281,18 @@ func (c *LoginBufferClient) FetchLoginBuffer(ctx context.Context, creds LoginBuf
 	if code != 0 {
 		return "", &LoginBufferRejectedError{Code: code, Message: redactCredentials(fmt.Sprint(data.Message), creds)}
 	}
-	values := stringSlicePath(data.ExtInfo, "list_s", "login_buffer", "value")
+	var values []string
+	for _, candidate := range [][]string{
+		stringSlicePath(data.ExtInfo, "list_s", "login_buffer", "value"),
+		stringSlicePath(data.ExtInfoCamel, "listS", "login_buffer", "value"),
+		stringSlicePath(data.ExtInfoCamel, "list_s", "login_buffer", "value"),
+		stringSlicePath(data.ExtInfo, "listS", "login_buffer", "value"),
+	} {
+		if len(candidate) > 0 && candidate[0] != "" {
+			values = candidate
+			break
+		}
+	}
 	if len(values) == 0 || values[0] == "" {
 		return "", fmt.Errorf("login_buffer response is empty")
 	}
@@ -345,7 +365,7 @@ func (c *LoginBufferClient) RefreshCredentials(ctx context.Context, creds LoginB
 
 func (c *LoginBufferClient) CheckLogin(ctx context.Context, creds LoginBufferCredentials) (LoginBufferCredentials, error) {
 	if creds.Provider == "gameassist" {
-		return c.requestCredentials(ctx, creds, syzsCheckLoginURL, syzsBusinessID, "")
+		return c.requestCredentials(ctx, creds, syzsCheckLoginURL, syzsBusinessID, syzsAccessKey)
 	}
 	return c.requestCredentials(ctx, creds, checkLoginURL, "pc_yyb", "")
 }
@@ -354,7 +374,7 @@ func (c *LoginBufferClient) CheckLogin(ctx context.Context, creds LoginBufferCre
 // is a wrapper around the WeChat answer, exactly as on the pc_yyb route, so the
 // syzs check-login is asked for the underlying rejection before giving up.
 func (c *LoginBufferClient) refreshGameAssist(ctx context.Context, creds LoginBufferCredentials) (LoginBufferCredentials, error) {
-	refreshed, err := c.requestCredentials(ctx, creds, syzsRefreshURL, syzsBusinessID, "")
+	refreshed, err := c.requestCredentials(ctx, creds, syzsRefreshURL, syzsBusinessID, syzsAccessKey)
 	var rejected *RefreshRejectedError
 	if errors.As(err, &rejected) && rejected.Code == -109 && ctx.Err() == nil {
 		checked, checkErr := c.CheckLogin(ctx, creds)
@@ -370,11 +390,12 @@ func (c *LoginBufferClient) requestCredentials(ctx context.Context, creds LoginB
 	if creds.RefreshToken == "" {
 		return LoginBufferCredentials{}, ErrMissingRefreshToken
 	}
+	expectedLoginType := normalizeLoginType(creds.LoginType)
 	body, err := json.Marshal(refreshTokenRequest{UserInfo: refreshTokenUserInfo{
 		OpenID:       creds.OpenID,
 		RefreshToken: creds.RefreshToken,
 		AccessToken:  creds.AccessToken,
-		LoginType:    defaultString(creds.LoginType, "WX"),
+		LoginType:    expectedLoginType,
 	}})
 	if err != nil {
 		return LoginBufferCredentials{}, err
@@ -409,7 +430,7 @@ func (c *LoginBufferClient) requestCredentials(ctx context.Context, creds LoginB
 	if openID := firstString(info, "open_id", "openId"); openID != "" && openID != creds.OpenID {
 		return LoginBufferCredentials{}, fmt.Errorf("credential response account mismatch")
 	}
-	if loginType := firstString(info, "login_type", "loginType"); loginType != "" && loginType != defaultString(creds.LoginType, "WX") {
+	if loginType := firstString(info, "login_type", "loginType"); loginType != "" && !strings.EqualFold(loginType, expectedLoginType) {
 		return LoginBufferCredentials{}, fmt.Errorf("credential response login type mismatch")
 	}
 	expiresIn := firstInt64(info, "expires_in", "expiresIn")
@@ -420,7 +441,7 @@ func (c *LoginBufferClient) requestCredentials(ctx context.Context, creds LoginB
 		refreshed.ExpirySource = "fallback"
 	}
 	refreshed.RefreshBusinessID = business
-	refreshed.LoginType = defaultString(creds.LoginType, "WX")
+	refreshed.LoginType = expectedLoginType
 	refreshed.AccessToken = firstString(info, "access_token", "accessToken")
 	if rt := firstString(info, "refresh_token", "refreshToken"); rt != "" && rt != refreshed.RefreshToken {
 		refreshed.RefreshToken = rt
@@ -462,16 +483,23 @@ func (c *LoginBufferClient) FetchUserInfo(ctx context.Context, creds LoginBuffer
 		return map[string]any{"openid": creds.OpenID}, nil
 	}
 	ts, nonce := timestampMS(), nonce4()
+	endpoint, business, accessKey, loginTypeHeader := userInfoURL, "pc_yyb", "", "2"
+	if creds.Provider == "gameassist" {
+		endpoint, business, accessKey = syzsUserInfoURL, syzsBusinessID, syzsAccessKey
+		if normalizeLoginType(creds.LoginType) == "QC" {
+			loginTypeHeader = "1"
+		}
+	}
 	var data map[string]any
-	err := c.requestJSON(ctx, http.MethodGet, userInfoURL, nil, map[string]string{
+	err := c.requestJSON(ctx, http.MethodGet, endpoint, nil, map[string]string{
 		"Ual-Access-Access-Token": creds.AccessToken,
-		"Ual-Access-Login-Type":   "2",
+		"Ual-Access-Login-Type":   loginTypeHeader,
 		"Ual-Access-Openid":       creds.OpenID,
-		"Ual-Access-Businessid":   "pc_yyb",
+		"Ual-Access-Businessid":   business,
 		"Ual-Access-Guid":         "web",
 		"Ual-Access-Nonce":        nonce,
 		"Ual-Access-Requestid":    fmt.Sprintf("%d", rand.Intn(9000)+1000),
-		"Ual-Access-Signature":    sign("", nonce, ts, ""),
+		"Ual-Access-Signature":    sign("", nonce, ts, accessKey),
 		"Ual-Access-Timestamp":    ts,
 	}, &data)
 	if err != nil {
@@ -586,8 +614,9 @@ type loginCredentialResponse struct {
 	Message  any             `json:"msg"`
 	UserInfo map[string]any  `json:"user_info"`
 	ExtInfo  map[string]any  `json:"ext_info"`
-	// The syzs endpoints name the user info object in camelCase.
+	// The syzs endpoints name the user info and extInfo objects in camelCase.
 	UserInfoCamel map[string]any `json:"userInfo"`
+	ExtInfoCamel  map[string]any `json:"extInfo"`
 }
 
 func timestampMS() string {
@@ -700,6 +729,14 @@ func credentialResponseCode(raw json.RawMessage) (int, error) {
 		return 0, fmt.Errorf("credential response code must be an integer")
 	}
 	return int(code), nil
+}
+
+func normalizeLoginType(s string) string {
+	s = strings.ToUpper(strings.TrimSpace(s))
+	if s == "" {
+		return "WX"
+	}
+	return s
 }
 
 func defaultString(s, def string) string {
