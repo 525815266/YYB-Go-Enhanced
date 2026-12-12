@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"yyb_go/internal/protocol"
+	"yyb_go/internal/qbbrowser"
 	"yyb_go/internal/store"
 )
 
@@ -194,5 +195,82 @@ func TestInvokeWXAppExpiresLDPlayerOnAutoAuthBusiness13(t *testing.T) {
 	final, _ := app.db.GetAccount(ctx, acc.ID)
 	if accountStatus(final) != "expired" || final.Credentials["provider"] != "ldplayer" {
 		t.Fatalf("expected expired status with ldplayer marker, got status=%s creds=%v", accountStatus(final), final.Credentials)
+	}
+}
+
+func TestQQBrowserNativeKeepAliveForBridgeAndStandbyStandalone(t *testing.T) {
+	app := newKeepAliveTestApp(t)
+	defer app.Close()
+	ctx := context.Background()
+	now := time.Now()
+
+	// 1. Bridge-only QQBrowser (!CanRefresh) with aged native session -> renews via AutoAuth at +20h.
+	qbBridge := insertKeepAliveTestAccount(t, app, "qbbrowser:bridge-synthetic", now.Add(22*time.Hour))
+	bridgeCreds := protocol.LoginBufferCredentials{
+		Provider:  "qbbrowser",
+		OpenID:    "qbbrowser:bridge-synthetic",
+		QBBrowser: qbbrowser.Credentials{QBAccessToken: "ctk", UserID: "machine"},
+	}
+	if err := app.db.SetAccountCredential(ctx, qbBridge.ID, qbBridge.LoginBuffer, bridgeCreds.ToMap()); err != nil {
+		t.Fatal(err)
+	}
+	qbBridge, _ = app.db.GetAccount(ctx, qbBridge.ID)
+	putNativeSession(t, app, qbBridge, now.Add(6*24*time.Hour).Unix())
+
+	// 2. Standalone refreshable QQBrowser (CanRefresh == true) with OAuth NOT yet due (+22h)
+	// and aged native session -> renews standby AutoAuth at +20h.
+	qbStandalone := insertKeepAliveTestAccount(t, app, "qbbrowser:standalone-synthetic", now.Add(22*time.Hour))
+	standaloneCreds := protocol.LoginBufferCredentials{
+		Provider:     "qbbrowser",
+		OpenID:       "qbbrowser:standalone-synthetic",
+		AccessToken:  "access",
+		RefreshToken: "refresh",
+		ExpiresAt:    now.Add(22 * time.Hour).Unix(),
+		ExpiresIn:    7200,
+		ExpirySource: "upstream",
+		QBBrowser:    qbbrowser.Credentials{OpenID: "standalone-synthetic", QBAccessToken: "access", WXRefreshToken: "refresh"},
+	}
+	if err := app.db.SetAccountCredential(ctx, qbStandalone.ID, qbStandalone.LoginBuffer, standaloneCreds.ToMap()); err != nil {
+		t.Fatal(err)
+	}
+	qbStandalone, _ = app.db.GetAccount(ctx, qbStandalone.ID)
+	putNativeSession(t, app, qbStandalone, now.Add(6*24*time.Hour).Unix())
+
+	app.refreshCredentials = func(context.Context, protocol.LoginBufferCredentials) (protocol.LoginBufferCredentials, error) {
+		t.Fatal("OAuth refresh must not run when OAuth is not due or for bridge-only qbbrowser")
+		return protocol.LoginBufferCredentials{}, nil
+	}
+
+	var mu sync.Mutex
+	renewedIDs := map[int64]int{}
+	app.renewNativeSession = func(_ context.Context, acc *store.WechatAccount, proxy string, maxAge, pskAhead time.Duration, force bool) (bool, error) {
+		mu.Lock()
+		renewedIDs[acc.ID]++
+		mu.Unlock()
+		return true, nil
+	}
+
+	app.refreshDueAccountsAt(ctx, now.Add(20*time.Hour))
+	if renewedIDs[qbBridge.ID] != 1 || renewedIDs[qbStandalone.ID] != 1 {
+		t.Fatalf("expected both bridge and standby standalone QQBrowser to renew natively: %v", renewedIDs)
+	}
+
+	// Standby native AutoAuth rejection (-13) must NOT expire an alive standalone QQBrowser account;
+	// only bridge-only expires when PSK is exhausted.
+	putNativeSession(t, app, qbBridge, now.Add(-time.Hour).Unix())
+	putNativeSession(t, app, qbStandalone, now.Add(-time.Hour).Unix())
+	app.renewNativeSession = func(_ context.Context, acc *store.WechatAccount, _ string, _ time.Duration, _ time.Duration, _ bool) (bool, error) {
+		putNativeSession(t, app, acc, now.Add(-time.Hour).Unix(), time.Now().Unix())
+		return false, &protocol.AutoAuthRejectedError{Stage: "business", Code: -13}
+	}
+	app.refreshDueAccountsAt(ctx, now.Add(20*time.Hour))
+	gotBridge, _ := app.db.GetAccount(ctx, qbBridge.ID)
+	gotStandalone, _ := app.db.GetAccount(ctx, qbStandalone.ID)
+	if accountStatus(gotBridge) != "expired" {
+		t.Fatalf("bridge-only qbbrowser with exhausted PSK and -13 should expire, got %s", accountStatus(gotBridge))
+	}
+	if accountStatus(gotStandalone) != "alive" || !app.keepAliveInBackoff(qbStandalone.ID, time.Now()) {
+		t.Fatalf("standby native failure must keep standalone qbbrowser alive and schedule backoff: status=%s backoff=%v",
+			accountStatus(gotStandalone), app.keepAliveInBackoff(qbStandalone.ID, time.Now()))
 	}
 }

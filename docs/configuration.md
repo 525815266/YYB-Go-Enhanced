@@ -197,13 +197,15 @@ YYB_QINGLONG_REF_MODE=openid
 YYB_ENABLE_PC_LOGIN=false
 ```
 
-在已验证的 Windows 桌面微信环境中可改为 `true`。浏览器会尝试连接 `https://localhost.weixin.qq.com`，由本机微信完成确认，再把一次性回调交给 YYB Go。
+设为 `true` 仅显示实验性的快速登录入口。选中快速登录后，浏览器尝试连接 `https://localhost.weixin.qq.com`。电脑微信确认与 YYB 保存账号是两个步骤，只有服务端成功换票并保存账号才算完成。
 
 限制如下：
 
 - 本机微信必须已登录且未锁定。
 - 浏览器和企业安全策略必须允许访问微信本地服务。
-- 微信版本或 OAuth Cookie 会话不兼容时会自动回退到手机扫码。
+- 检测失败时可手动切换到扫码登录。浏览器读不到本机微信状态不代表微信已退出登录。
+- 应用宝扫码和快速登录共用授权回调。若上游拒绝回调或未返回必要 Cookie，接口返回 422，`data.retryable=false`。此时切换登录方式不能保证解决问题，不要反复提交原授权。
+- [微信网站应用登录](https://developers.weixin.qq.com/doc/oplatform/Website_App/WeChat_Login/Wechat_Login.html)的快速登录结果返回到审核登记的应用回调地址。仅打开官方登录页面不会把应用宝的登录结果传给本服务。
 - 该流程仍需要用户确认，不提供无交互的静默登录。
 
 ## 协议设备标识（v0.2.58 起）

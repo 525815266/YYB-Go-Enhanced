@@ -12,6 +12,7 @@ import (
 	"yyb_go/internal/eventlog"
 	"yyb_go/internal/pcmgr"
 	"yyb_go/internal/protocol"
+	"yyb_go/internal/qbbrowser"
 	"yyb_go/internal/store"
 )
 
@@ -229,6 +230,10 @@ func fleetFailover(err error) bool {
 	if errors.As(err, &bufferRejected) {
 		// The member's own credential issuance was refused; its fleet peers
 		// hold independent credentials.
+		return true
+	}
+	var qbBufferErr *qbbrowser.TokenRejectedError
+	if errors.As(err, &qbBufferErr) {
 		return true
 	}
 	var refreshRejected *protocol.RefreshRejectedError

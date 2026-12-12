@@ -134,7 +134,7 @@ type App struct {
 	oauthH5Invoke      wxappCall
 	checkLogin         func(context.Context, protocol.LoginBufferCredentials) (protocol.LoginBufferCredentials, error)
 	fetchLoginBuffer   func(context.Context, protocol.LoginBufferCredentials) (string, error)
-	exchangeAuthCode   func(context.Context, string) (protocol.LoginBufferResult, error)
+	exchangeAuthCode   func(context.Context, string, string) (protocol.LoginBufferResult, error)
 	fetchUserInfo      func(context.Context, protocol.LoginBufferCredentials) (map[string]any, error)
 	prepareScanSession func(context.Context, *store.WechatAccount, string, bool) error
 	renewNativeSession func(context.Context, *store.WechatAccount, string, time.Duration, time.Duration, bool) (bool, error)
@@ -738,6 +738,9 @@ func (a *App) handleQR(w http.ResponseWriter, r *http.Request) {
 		}
 		result, err := login.Client.PollQRCode(r.Context(), login.Session)
 		if err != nil {
+			if writeCallbackError(w, err) {
+				return
+			}
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
@@ -767,7 +770,7 @@ func (a *App) handleQR(w http.ResponseWriter, r *http.Request) {
 		}
 		result, err := a.getLoginBufferWithRetry(r.Context(), login)
 		if err != nil {
-			writeError(w, http.StatusConflict, "buffer not ready: "+err.Error())
+			writeBufferError(w, err, login.ProxyIn.ScanOnly)
 			return
 		}
 		// A refresh/cancel may have removed this session while the OAuth
@@ -1633,7 +1636,7 @@ func (a *App) invokeWXApp(ctx context.Context, acc *store.WechatAccount, appID s
 		// A request using the retained PSK cannot trigger OAuth or ManualAuth.
 		return nil, callErr
 	}
-	if protocol.ProviderOf(acc) == "ldplayer" {
+	if protocol.IsNativeOnlyAccount(acc) {
 		var aaRejected *protocol.AutoAuthRejectedError
 		nativeExhausted := errors.Is(callErr, protocol.ErrCachedSessionUnavailable) ||
 			(errors.As(callErr, &aaRejected) && aaRejected.Stage == "business" && aaRejected.Code == -13 && !a.pool.HasReusableSession(ctx, acc.ID, proxyValue))
@@ -1648,23 +1651,25 @@ func (a *App) invokeWXApp(ctx context.Context, acc *store.WechatAccount, appID s
 			a.notifyOffline(acc, "expired", callErr)
 			return nil, accountExpiredError{accountID: acc.ID, openid: acc.OpenID, cause: callErr}
 		}
-		var ticket *protocol.ManualAuthRejectedError
-		if errors.As(callErr, &ticket) && ticket.Code == -10 {
-			// There is no verified ticket reissue endpoint for LDPlayer. Do not
-			// replay a definitively rejected scan ticket on every script call.
-			status := "expired"
-			if a.pool.HasReusableSession(ctx, acc.ID, proxyValue) {
-				status = store.StatusSessionOnly
+		if protocol.ProviderOf(acc) == "ldplayer" {
+			var ticket *protocol.ManualAuthRejectedError
+			if errors.As(callErr, &ticket) && ticket.Code == -10 {
+				// There is no verified ticket reissue endpoint for LDPlayer. Do not
+				// replay a definitively rejected scan ticket on every script call.
+				status := "expired"
+				if a.pool.HasReusableSession(ctx, acc.ID, proxyValue) {
+					status = store.StatusSessionOnly
+				}
+				applied, err := a.db.ApplyCredentialRefresh(ctx, acc, "", nil, status)
+				if err != nil {
+					return nil, errors.Join(callErr, err)
+				}
+				if !applied {
+					return nil, store.ErrAccountAuthorizationChanged
+				}
+				a.notifyOffline(acc, status, callErr)
+				return nil, accountExpiredError{accountID: acc.ID, openid: acc.OpenID, cause: callErr}
 			}
-			applied, err := a.db.ApplyCredentialRefresh(ctx, acc, "", nil, status)
-			if err != nil {
-				return nil, errors.Join(callErr, err)
-			}
-			if !applied {
-				return nil, store.ErrAccountAuthorizationChanged
-			}
-			a.notifyOffline(acc, status, callErr)
-			return nil, accountExpiredError{accountID: acc.ID, openid: acc.OpenID, cause: callErr}
 		}
 	}
 	if op == eventlog.OpH5Code {

@@ -24,11 +24,7 @@ func (a *App) confirmMultiAccountLinkQR(w http.ResponseWriter, r *http.Request, 
 	}
 	result, err := a.getLoginBufferWithRetry(r.Context(), login)
 	if err != nil {
-		if login.ProxyIn.ScanOnly {
-			writeError(w, 409, "buffer not ready: 地区代理授权尚未完成")
-			return
-		}
-		writeError(w, 409, "buffer not ready: "+err.Error())
+		writeBufferError(w, err, login.ProxyIn.ScanOnly)
 		return
 	}
 	login.mu.Lock()

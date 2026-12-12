@@ -2,6 +2,17 @@
 
 本项目按实际提交时间记录主要功能变化，便于部署后确认版本内容。
 
+## v0.3.21 - 2026-12-12
+
+- 修复应用宝（`appstore`）微信扫码与电脑微信快捷登录在 `pcyyb_oauth` 回调阶段返回 HTTP 403 / 缺少登录 Cookie 的协议失效问题（#198、#197）：
+  - 对齐腾讯 `2026-12-11` 上线的新版 `pcyyb_oauth` 网关校验，为每次扫码与快捷登录会话动态生成独立的 32 位十六进制 `state`/`guid` 与 36 位十六进制 `qimei36`，并在回调请求中补齐官方客户端 `User-Agent`（含 `YYBAppClient/5.10.7600.6722`）、`Referer: https://open.weixin.qq.com/` 以及 `Cookie: guid=<state>; qimei36=<36-hex>`（无需写死或手工登记设备 `guid`）；
+  - 规范编码 `redirect_uri` 并阻止一次性 OAuth `code` 在失败时被前端/服务端重复提交，上游回调拒绝时返回明确的非重试 HTTP 422 诊断提示与界面终止态，同时优化扫码页与快速登录模式切换交互。
+- 修复 QQ 浏览器（`qbbrowser`）渠道易掉线与恢复链路缺口：
+  - 按需取码/取手机号恢复（`code_recovery`）补充识别 `GetWxLoginBuffer` 返回的 `*qbbrowser.TokenRejectedError`（`code=10002`），在 2 小时 `access_token` 过期时自动触发 `qbbrowser` 凭据刷新与换票重试；
+  - 补齐原生 `AutoAuth (cmd 3198)` 保活与热备恢复：无 `wx_refresh_token` 的扩展推送账号纳入 18 小时周期（或 PSK 剩余不足 24 小时）主动 `AutoAuth` 保活与原生恢复；独立扫码的 QQ 浏览器账号在持有既有原生会话时后台同步维护热备 `AutoAuth` 轮换（热备失败不误判活跃 OAuth 账号过期），降低 OAuth 令牌失效后直接掉线的概率；
+  - 多渠道编队（Fleet）故障转移与上游错误诊断补齐 `*qbbrowser.TokenRejectedError`（`qbbrowser_login_buffer`）及 `qbbrowser_wx_refresh` 阶段映射；
+  - 加固 `PBProxy`（`WXAuth`/`RefreshToken`）与 `GetWxLoginBuffer` 请求头（补齐 `User-Agent`、`pb: 1`、`is_auth: 1`），并兼容 `RefreshToken` 响应省略 `openid` 字段时保留既有绑定身份。
+
 ## v0.3.20 - 2026-12-11
 
 - 修复原生 `AutoAuth (cmd 3198)` 多节点拨号成功并取消单次拨号子上下文时，连带关闭已建立的 MMTLS 连接并导致 `sendApp` 触发 `context canceled` 的回归问题：在拨号成功切换到主会话前通过 `rebindContext` 将 MMTLS 客户端与底层连接超时监控重新绑定到外层会话上下文，避免中断保活请求。

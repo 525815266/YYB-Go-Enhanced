@@ -148,3 +148,16 @@ func TestWXAuthNoLifetimeIsNotInvented(t *testing.T) {
 		t.Fatal("missing upstream lifetime became a local renewal")
 	}
 }
+
+func TestPBProxySetsClientHeadersAndRefreshPreservesOmittedOpenID(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("pb") != "1" || r.Header.Get("is_auth") != "1" || !strings.Contains(r.Header.Get("User-Agent"), "QQBrowser/") {
+			t.Fatalf("missing QQBrowser PBProxy headers: pb=%q is_auth=%q ua=%q", r.Header.Get("pb"), r.Header.Get("is_auth"), r.Header.Get("User-Agent"))
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(authReply("RefreshToken", tokenBody(""))))}, nil
+	})}
+	result, err := Refresh(context.Background(), client, Credentials{OpenID: "test-account", WXRefreshToken: "old-social-refresh", QBAccessToken: "old"})
+	if err != nil || result.Credentials.OpenID != "test-account" || result.Credentials.WXRefreshToken != "new-social-refresh" {
+		t.Fatalf("refresh with omitted openid failed: res=%#v err=%v", result, err)
+	}
+}

@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	PBProxyURL = "https://pbprxpc.qq.com/"
-	wxServant  = "trpc.mtt.wx_auth.wx_auth"
+	PBProxyURL      = "https://pbprxpc.qq.com/"
+	wxServant       = "trpc.mtt.wx_auth.wx_auth"
+	clientUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 Core/1.134.621.400 QQBrowser/22.4.7011.400"
 )
 
 // AuthError never includes upstream text, authorization codes or credentials.
@@ -88,7 +89,10 @@ func wxAuth(ctx context.Context, client *http.Client, method string, body []byte
 		return AuthResult{}, errors.New("invalid QQBrowser token fields")
 	}
 	c := previous
-	c.OpenID, c.QBAccessToken = string(msg[2].b), string(msg[4].b)
+	if openID := string(msg[2].b); openID != "" {
+		c.OpenID = openID
+	}
+	c.QBAccessToken = string(msg[4].b)
 	if method == "WXAuth" {
 		if f, ok := msg[7]; ok && f.typ != protowire.BytesType {
 			return AuthResult{}, errors.New("invalid QQBrowser identity fields")
@@ -123,6 +127,9 @@ func callPB(ctx context.Context, client *http.Client, method string, body []byte
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("User-Agent", clientUserAgent)
+	req.Header.Set("pb", "1")
+	req.Header.Set("is_auth", "1")
 	if client == nil {
 		client = &http.Client{}
 	}

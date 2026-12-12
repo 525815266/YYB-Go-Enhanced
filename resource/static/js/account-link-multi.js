@@ -63,6 +63,10 @@ window.AccountLinkMulti = (() => {
     } catch (error) {
       if (closed || generation !== card.generation || error.name === 'AbortError') return;
       message(card, error.message, 'error');
+      if (error.data?.retryable === false) {
+        card.qr.textContent = '本次授权已结束'; card.identityButton.hidden = true;
+        retry = false; return;
+      }
       if (error.data?.identity_confirmation_required) {
         card.qr.textContent = '✓ 微信已授权，无需重新扫码'; message(card, error.message);
         card.identityButton.hidden = false; card.root.dataset.state = 'identity-confirmation';

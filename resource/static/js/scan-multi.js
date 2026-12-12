@@ -190,16 +190,25 @@
           this.qr.classList.remove('waiting');
           this.state('error', '已取消，请重新生成二维码');
         }
-      } catch {
-        if (sid === this.sid && gen === this.gen) this.line.textContent = '网络暂时波动，正在自动重试';
+      } catch (error) {
+        if (sid !== this.sid || gen !== this.gen) return;
+        if (error.data?.retryable === false) return this.endRejectedScan(error);
+        this.line.textContent = '网络暂时波动，正在自动重试';
       } finally {
         if (this.busy === sid) this.busy = null;
       }
     }
 
+    endRejectedScan(error) {
+      this.stopTimers();
+      this.qr.classList.remove('waiting');
+      this.qr.textContent = '本次授权已结束';
+      this.state('error', error.message);
+    }
+
     async confirm(sid, gen, attempt) {
       if (sid !== this.sid || gen !== this.gen) return;
-      this.state('saving', '授权成功，正在保存账号');
+      this.state('saving', '微信已确认，正在保存账号');
       try {
         const account = await cfg.api('POST', `/qr/${sid}/confirm`);
         if (sid !== this.sid || gen !== this.gen) return;
@@ -208,6 +217,7 @@
         onConfirmed(account);
       } catch (error) {
         if (sid !== this.sid || gen !== this.gen) return;
+        if (error.data?.retryable === false) return this.endRejectedScan(error);
         if ((error.status === 409 || error.status === 502) && attempt < CONFIRM_RETRIES) {
           this.state('saving', '授权已确认，正在自动完成账号保存');
           setTimeout(() => this.confirm(sid, gen, attempt + 1), 1500);

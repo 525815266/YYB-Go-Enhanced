@@ -595,6 +595,9 @@ func (a *App) handleAccountLink(w http.ResponseWriter, r *http.Request) {
 		}
 		result, err := login.Client.PollQRCode(r.Context(), login.Session)
 		if err != nil {
+			if writeCallbackError(w, err) {
+				return
+			}
 			if login.ProxyIn.ScanOnly {
 				writeError(w, http.StatusBadGateway, "地区代理轮询失败，必要时请重新生成二维码")
 				return
@@ -723,11 +726,7 @@ func (a *App) confirmAccountLinkQR(w http.ResponseWriter, r *http.Request, token
 	}
 	result, err := a.getLoginBufferWithRetry(r.Context(), login)
 	if err != nil {
-		if login.ProxyIn.ScanOnly {
-			writeError(w, http.StatusConflict, "buffer not ready: 地区代理授权尚未完成")
-			return
-		}
-		writeError(w, http.StatusConflict, "buffer not ready: "+err.Error())
+		writeBufferError(w, err, login.ProxyIn.ScanOnly)
 		return
 	}
 	login.mu.Lock()

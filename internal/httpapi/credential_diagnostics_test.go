@@ -14,6 +14,7 @@ import (
 
 	"yyb_go/internal/pcmgr"
 	"yyb_go/internal/protocol"
+	"yyb_go/internal/qbbrowser"
 	"yyb_go/internal/store"
 )
 
@@ -174,5 +175,22 @@ func TestNativeDiagnosticsKeepLayerAndNeverCopyUnknownStage(t *testing.T) {
 	want := []upstreamDiagnostic{{Stage: "shortlink_application", UpstreamCode: -14}, {Stage: "native_autoauth_business", UpstreamCode: -13}}
 	if !reflect.DeepEqual(credentialDiagnostics(err), want) {
 		t.Fatal("native diagnostic lost layer or exposed arbitrary stage")
+	}
+}
+
+func TestQQBrowserDiagnosticsAndFleetFailover(t *testing.T) {
+	err := errors.Join(
+		&qbbrowser.TokenRejectedError{Code: 10002},
+		&protocol.RefreshRejectedError{Code: 40030, Operation: "qbbrowser_wx_refresh", Message: "invalid refresh_token; re-scan required"},
+	)
+	want := []upstreamDiagnostic{
+		{Stage: "qbbrowser_login_buffer", UpstreamCode: 10002},
+		{Stage: "qbbrowser_wx_refresh", UpstreamCode: 40030},
+	}
+	if got := credentialDiagnostics(err); !reflect.DeepEqual(got, want) {
+		t.Fatalf("unexpected QQBrowser diagnostics: got=%+v want=%+v", got, want)
+	}
+	if !fleetFailover(&qbbrowser.TokenRejectedError{Code: 10002}) {
+		t.Fatal("expected fleetFailover to switch channel on QQBrowser 10002")
 	}
 }

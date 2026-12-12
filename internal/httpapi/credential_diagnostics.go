@@ -9,6 +9,7 @@ import (
 
 	"yyb_go/internal/pcmgr"
 	"yyb_go/internal/protocol"
+	"yyb_go/internal/qbbrowser"
 )
 
 // Only typed business rejections produce public diagnostics. Never copy an
@@ -34,6 +35,8 @@ func credentialDiagnostics(err error) []upstreamDiagnostic {
 		switch e := err.(type) {
 		case *pcmgr.BufferRejectedError:
 			item.Stage, item.UpstreamCode = "pcmgr_login_buffer", int64(e.Code)
+		case *qbbrowser.TokenRejectedError:
+			item.Stage, item.UpstreamCode = "qbbrowser_login_buffer", int64(e.Code)
 		case *pcmgr.RPCError:
 			switch e.Command {
 			case 20138:
@@ -45,6 +48,8 @@ func credentialDiagnostics(err error) []upstreamDiagnostic {
 			item.Stage = "refresh_token"
 			if e.Operation == "check_login" {
 				item.Stage = "check_login"
+			} else if e.Operation == "qbbrowser_wx_refresh" {
+				item.Stage = "qbbrowser_wx_refresh"
 			}
 			item.UpstreamCode, message = int64(e.Code), e.Message
 		case *protocol.LoginBufferRejectedError:

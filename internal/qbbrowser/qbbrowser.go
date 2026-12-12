@@ -102,6 +102,7 @@ func FetchBuffer(ctx context.Context, client *http.Client, creds Credentials) (s
 	}
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	req.Header.Set("Accept", "application/json; charset=utf-8")
+	req.Header.Set("User-Agent", clientUserAgent)
 	if creds.QBRNCookie != "" {
 		req.Header.Set("x-qbrn-cookie", creds.QBRNCookie)
 	}

@@ -132,7 +132,7 @@ func (a *App) handleQuickLogin(w http.ResponseWriter, r *http.Request) {
 	client := a.qr
 	var result protocol.LoginBufferResult
 	if session.ProxySpec.Mode == "direct" && session.Product != "qbbrowser" {
-		result, err = a.exchangeAuthCode(r.Context(), code)
+		result, err = a.exchangeAuthCode(r.Context(), code, session.State)
 	} else {
 		var resolvedProxy string
 		client, resolvedProxy, err = a.qrClientForSpec(r.Context(), session.ProxySpec)
@@ -140,10 +140,13 @@ func (a *App) handleQuickLogin(w http.ResponseWriter, r *http.Request) {
 			err = a.verifyRegionalScanExit(r.Context(), resolvedProxy, session.ProxyIn)
 		}
 		if err == nil {
-			result, err = client.GetLoginBufferFromCodeForProduct(r.Context(), code, session.Product)
+			result, err = client.GetLoginBufferFromCodeForProduct(r.Context(), code, session.Product, session.State)
 		}
 	}
 	if err != nil {
+		if writeCallbackError(w, err) {
+			return
+		}
 		if session.ProxyIn.ScanOnly && session.ProxyIn.RegionCity != "" {
 			writeError(w, http.StatusConflict, "地区代理快速授权失败，请重新定位或改选城市后再试")
 			return
@@ -191,10 +194,6 @@ func (a *App) handleQuickLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, account.Public())
 }
 
-func parseQuickAuthorizeRedirect(raw string) (string, error) {
-	return parseQuickAuthorizeRedirectForProduct(raw, "appstore", qr.OAuthState)
-}
-
 func parseQuickAuthorizeRedirectForProduct(raw, product, state string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	host, path := "yybadaccess.3g.qq.com", "/pc_yyb/pcyyb_oauth"
@@ -205,9 +204,6 @@ func parseQuickAuthorizeRedirectForProduct(raw, product, state string) (string, 
 		return "", fmt.Errorf("invalid quick authorization redirect")
 	}
 	query := u.Query()
-	if state == "" && product != "qbbrowser" {
-		state = qr.OAuthState
-	}
 	if query.Get("state") != state || state == "" || len(query["state"]) != 1 || len(query["code"]) != 1 || product != "qbbrowser" && query.Get("login_type") != "WX" {
 		return "", fmt.Errorf("invalid quick authorization state")
 	}

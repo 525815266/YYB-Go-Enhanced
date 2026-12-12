@@ -58,7 +58,7 @@ func TestParseQuickAuthorizeRedirect(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := parseQuickAuthorizeRedirect(tt.raw)
+			got, err := parseQuickAuthorizeRedirectForProduct(tt.raw, "appstore", "web")
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("parseQuickAuthorizeRedirect() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -84,8 +84,9 @@ func TestQuickLoginCreatesAccountAndRejectsReplay(t *testing.T) {
 	}
 	defer app.Close()
 
-	var exchangedCode string
-	app.exchangeAuthCode = func(_ context.Context, code string) (protocol.LoginBufferResult, error) {
+	var exchangedCode, exchangedState string
+	app.exchangeAuthCode = func(_ context.Context, code, state string) (protocol.LoginBufferResult, error) {
+		exchangedState = state
 		exchangedCode = code
 		return protocol.LoginBufferResult{
 			LoginBuffer: "desktop-login-buffer",
@@ -116,6 +117,7 @@ func TestQuickLoginCreatesAccountAndRejectsReplay(t *testing.T) {
 			SessionID   string `json:"session_id"`
 			AppID       string `json:"appid"`
 			RedirectURI string `json:"redirect_uri"`
+			State       string `json:"state"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(create.Body.Bytes(), &created); err != nil {
@@ -125,14 +127,23 @@ func TestQuickLoginCreatesAccountAndRejectsReplay(t *testing.T) {
 		t.Fatalf("POST /quick-login body = %#v", created)
 	}
 
-	body := []byte(`{"redirect_url":"https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_oauth?login_type=WX&code=desktop-code&state=web"}`)
+	if len(created.Data.State) != 32 {
+		t.Fatal("missing appstore session state")
+	}
 	confirmPath := "/quick-login/" + created.Data.SessionID + "/confirm"
+	const prefix = `{"redirect_url":"https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_oauth?login_type=WX&code=desktop-code&state=`
+	wrong := httptest.NewRecorder()
+	handler.ServeHTTP(wrong, httptest.NewRequest(http.MethodPost, confirmPath, bytes.NewBufferString(prefix+`web"}`)))
+	if wrong.Code != http.StatusBadRequest || exchangedCode != "" {
+		t.Fatal("accepted stale desktop callback")
+	}
+	body := []byte(prefix + created.Data.State + `"}`)
 	confirm := httptest.NewRecorder()
 	handler.ServeHTTP(confirm, httptest.NewRequest(http.MethodPost, confirmPath, bytes.NewReader(body)))
 	if confirm.Code != http.StatusOK {
 		t.Fatalf("POST %s status = %d, body = %s", confirmPath, confirm.Code, confirm.Body.String())
 	}
-	if exchangedCode != "desktop-code" {
+	if exchangedCode != "desktop-code" || exchangedState != created.Data.State {
 		t.Fatalf("exchanged code = %q", exchangedCode)
 	}
 	var confirmed struct {
@@ -171,6 +182,47 @@ func TestQuickLoginDisabledByDefault(t *testing.T) {
 	}
 }
 
+func TestAppstoreCallbackRefusalStopsPollAndSave(t *testing.T) {
+	app, err := NewApp(Config{ResourceRoot: t.TempDir(), QRSessionTTL: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	calls := 0
+	hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{Request: r, StatusCode: 403, Body: http.NoBody}, nil
+	})}
+	app.qrSessions["refused"] = &qrLoginSession{
+		Client: app.qr,
+		Session: &qr.Session{ID: "refused", CreatedAt: time.Now(), Product: "appstore",
+			HTTPClient: hc, State: "private-state", AuthorizeCode: "private-code"},
+	}
+	handler := app.Handler()
+	for _, action := range []string{"confirm", "poll", "confirm"} {
+		method := http.MethodPost
+		if action == "poll" {
+			method = http.MethodGet
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(method, "/qr/refused/"+action, nil))
+		var reply struct {
+			Data struct {
+				Status    int   `json:"upstream_http_status"`
+				Retryable *bool `json:"retryable"`
+			} `json:"data"`
+		}
+		if w.Code != 422 || json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply.Data.Status != 403 ||
+			reply.Data.Retryable == nil || *reply.Data.Retryable || bytes.Contains(w.Body.Bytes(), []byte("private-")) {
+			t.Fatalf("%s: expected a sanitized terminal rejection, HTTP %d", action, w.Code)
+		}
+	}
+	accounts, err := app.db.ListAccounts(context.Background())
+	if err != nil || len(accounts) != 0 || calls != 1 {
+		t.Fatalf("callbacks=%d accounts=%d err=%v", calls, len(accounts), err)
+	}
+}
+
 func TestQQQuickCallbackBindsChannelAndSessionState(t *testing.T) {
 	const base = "https://go.browser.qq.com/wx-login.html?code=synthetic&state=per-session-state"
 	if got, err := parseQuickAuthorizeRedirectForProduct(base, "qbbrowser", "per-session-state"); err != nil || got != "synthetic" {
@@ -187,7 +239,7 @@ func TestQQQuickCallbackBindsChannelAndSessionState(t *testing.T) {
 			t.Fatal("unbound QQ callback accepted")
 		}
 	}
-	if _, err := parseQuickAuthorizeRedirect(base); err == nil {
+	if _, err := parseQuickAuthorizeRedirectForProduct(base, "appstore", "per-session-state"); err == nil {
 		t.Fatal("QQ callback accepted by appstore")
 	}
 	if _, err := parseQuickAuthorizeRedirectForProduct(base, "qbbrowser", ""); err == nil {

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"yyb_go/internal/qbbrowser"
 	"yyb_go/internal/store"
 )
 
@@ -125,5 +126,69 @@ func TestRecoverPhoneSessionCommitsValidatedSession(t *testing.T) {
 	got, err := sessionFromBlob(stored.SessionBlob)
 	if err != nil || got.Session.UIN != 2002 {
 		t.Fatalf("phone session recovery did not persist replacement session: err=%v uin=%d", err, got.Session.UIN)
+	}
+}
+
+func TestQQBrowserTokenRejected10002TriggersCredentialRecovery(t *testing.T) {
+	loginFn := func(context.Context, string) (WmpfSession, error) {
+		return WmpfSession{}, &ManualAuthRejectedError{Code: -10}
+	}
+	reqFn := func(context.Context, WmpfSession) (map[string]any, error) {
+		return nil, errors.New("unexpected request call")
+	}
+	_, _, _, err10002 := recoverSessionWithTickets(context.Background(), "stale-ticket", false, loginFn, func(context.Context) (string, error) {
+		return "", &qbbrowser.TokenRejectedError{Code: 10002}
+	}, reqFn)
+	var credErr *CodeCredentialRecoveryError
+	if !errors.As(err10002, &credErr) {
+		t.Fatalf("expected CodeCredentialRecoveryError on QQBrowser 10002, got %v", err10002)
+	}
+
+	_, _, _, errOther := recoverSessionWithTickets(context.Background(), "stale-ticket", false, loginFn, func(context.Context) (string, error) {
+		return "", &qbbrowser.TokenRejectedError{Code: 10099}
+	}, reqFn)
+	if errors.As(errOther, &credErr) {
+		t.Fatalf("non-10002 QQBrowser error must not trigger credential recovery: %v", errOther)
+	}
+
+	_, _, _, errNet := recoverSessionWithTickets(context.Background(), "stale-ticket", false, loginFn, func(context.Context) (string, error) {
+		return "", errors.New("network timeout")
+	}, reqFn)
+	if errors.As(errNet, &credErr) {
+		t.Fatalf("transport error must not trigger credential recovery: %v", errNet)
+	}
+}
+
+func TestIsNativeOnlyAccountClassification(t *testing.T) {
+	sSessionOnly := store.StatusSessionOnly
+	sAlive := "alive"
+	if IsNativeOnlyAccount(nil) {
+		t.Fatal("nil account must return false")
+	}
+	if !IsNativeOnlyAccount(&store.WechatAccount{Status: &sSessionOnly}) {
+		t.Fatal("session_only must be native-only")
+	}
+	if !IsNativeOnlyAccount(&store.WechatAccount{Status: &sAlive, Credentials: map[string]any{"provider": "ldplayer"}}) {
+		t.Fatal("ldplayer must be native-only")
+	}
+	qbBridge := &store.WechatAccount{Status: &sAlive, Credentials: map[string]any{
+		"provider":  "qbbrowser",
+		"qbbrowser": map[string]any{"qb_access_token": "ctk", "user_id": "machine"},
+	}}
+	if !IsNativeOnlyAccount(qbBridge) {
+		t.Fatal("bridge-only qbbrowser without refresh token must be native-only")
+	}
+	qbStandalone := &store.WechatAccount{Status: &sAlive, Credentials: map[string]any{
+		"provider":  "qbbrowser",
+		"qbbrowser": map[string]any{"openid": "synthetic", "qb_access_token": "access", "wx_refresh_token": "refresh"},
+	}}
+	if IsNativeOnlyAccount(qbStandalone) {
+		t.Fatal("standalone refreshable qbbrowser must not be classified as native-only")
+	}
+	for _, prov := range []string{"", "appstore", "gameassist", "pcmgr"} {
+		acc := &store.WechatAccount{Status: &sAlive, Credentials: map[string]any{"provider": prov}}
+		if IsNativeOnlyAccount(acc) {
+			t.Fatalf("provider %q must not be native-only", prov)
+		}
 	}
 }

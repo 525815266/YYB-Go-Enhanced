@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"yyb_go/internal/eventlog"
+	"yyb_go/internal/qbbrowser"
 	"yyb_go/internal/store"
 )
 
@@ -230,8 +231,25 @@ func (p *Pool) requestLoginCode(ctx context.Context, st WmpfSession, appID strin
 	return map[string]any{"code": string(code), "errMsg": "login:ok"}, nil
 }
 
+// IsNativeOnlyAccount reports accounts without renewable OAuth credentials
+// that rely on native ILink AutoAuth (cmd 3198) keepalive and recovery:
+// session_only accounts, single-shot LDPlayer accounts, and browser-bridge
+// QQBrowser imports without a social WeChat refresh token.
+func IsNativeOnlyAccount(acc *store.WechatAccount) bool {
+	if acc == nil {
+		return false
+	}
+	if acc.SessionOnly() || ProviderOf(acc) == "ldplayer" {
+		return true
+	}
+	if ProviderOf(acc) == "qbbrowser" {
+		return !CredentialsFromMap(acc.Credentials).QBBrowser.CanRefresh()
+	}
+	return false
+}
+
 func usesNativeRecovery(acc *store.WechatAccount) bool {
-	return acc != nil && (acc.SessionOnly() || ProviderOf(acc) == "ldplayer")
+	return IsNativeOnlyAccount(acc)
 }
 
 // Authorized accounts first try the saved-ticket path used before v0.2.50.
@@ -377,7 +395,9 @@ func recoverSessionWithTickets(ctx context.Context, saved string, escalateAppRej
 	buffer, err := fetch(ctx)
 	if err != nil {
 		var access *LoginBufferRejectedError
-		if errors.As(err, &access) && (access.Code == -101 || access.Code == 40014 || access.Code == 42001) {
+		var qbRejected *qbbrowser.TokenRejectedError
+		if (errors.As(err, &access) && (access.Code == -101 || access.Code == 40014 || access.Code == 42001)) ||
+			(errors.As(err, &qbRejected) && qbRejected.Code == 10002) {
 			err = &CodeCredentialRecoveryError{Cause: err}
 		}
 		return WmpfSession{}, "", nil, errors.Join(savedErr, fmt.Errorf("fetch fresh code ticket: %w", err))

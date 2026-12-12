@@ -84,7 +84,7 @@ accountsLoop:
 		if accountStatus(acc) == "expired" {
 			continue
 		}
-		if acc.SessionOnly() || protocol.ProviderOf(acc) == "ldplayer" {
+		if protocol.IsNativeOnlyAccount(acc) {
 			routeProxy, due := a.resolveNativeKeepAliveRoute(ctx, acc, now)
 			if !due {
 				continue
@@ -100,11 +100,28 @@ accountsLoop:
 				defer func() { <-sem }()
 				accountCtx, cancel := context.WithTimeout(ctx, keepAliveAccountTimeout(a.cfg.RequestTimeout))
 				defer cancel()
-				a.runNativeKeepAlive(accountCtx, acc, routeProxy)
+				a.runNativeKeepAlive(accountCtx, acc, routeProxy, true)
 			}(acc, routeProxy)
 			continue
 		}
 		if a.keepAliveShouldSkip(ctx, acc, now) {
+			if protocol.ProviderOf(acc) == "qbbrowser" {
+				if routeProxy, due := a.resolveStandbyNativeKeepAliveRoute(ctx, acc, now); due {
+					select {
+					case sem <- struct{}{}:
+					case <-ctx.Done():
+						break accountsLoop
+					}
+					wg.Add(1)
+					go func(acc *store.WechatAccount, routeProxy string) {
+						defer wg.Done()
+						defer func() { <-sem }()
+						accountCtx, cancel := context.WithTimeout(ctx, keepAliveAccountTimeout(a.cfg.RequestTimeout))
+						defer cancel()
+						a.runNativeKeepAlive(accountCtx, acc, routeProxy, false)
+					}(acc, routeProxy)
+				}
+			}
 			continue
 		}
 		select {
@@ -149,10 +166,24 @@ accountsLoop:
 }
 
 func (a *App) resolveNativeKeepAliveRoute(ctx context.Context, acc *store.WechatAccount, now time.Time) (string, bool) {
-	if acc == nil || accountStatus(acc) == "expired" {
+	if !protocol.IsNativeOnlyAccount(acc) {
 		return "", false
 	}
-	if !acc.SessionOnly() && protocol.ProviderOf(acc) != "ldplayer" {
+	return a.resolveNativeRouteForDue(ctx, acc, now)
+}
+
+// resolveStandbyNativeKeepAliveRoute schedules background AutoAuth rotation for
+// alive standalone QQBrowser accounts that already hold an established ILink
+// session, keeping a warm native standby if OAuth is later revoked.
+func (a *App) resolveStandbyNativeKeepAliveRoute(ctx context.Context, acc *store.WechatAccount, now time.Time) (string, bool) {
+	if acc == nil || accountStatus(acc) != "alive" || protocol.ProviderOf(acc) != "qbbrowser" || protocol.IsNativeOnlyAccount(acc) {
+		return "", false
+	}
+	return a.resolveNativeRouteForDue(ctx, acc, now)
+}
+
+func (a *App) resolveNativeRouteForDue(ctx context.Context, acc *store.WechatAccount, now time.Time) (string, bool) {
+	if acc == nil || accountStatus(acc) == "expired" {
 		return "", false
 	}
 	if setting, err := a.db.AccountProxySettingOrDefault(ctx, acc.ID); err == nil && setting.Mode == "api" {
@@ -174,7 +205,7 @@ func (a *App) resolveNativeKeepAliveRoute(ctx context.Context, acc *store.Wechat
 	return "", false
 }
 
-func (a *App) runNativeKeepAlive(ctx context.Context, acc *store.WechatAccount, routeProxy string) {
+func (a *App) runNativeKeepAlive(ctx context.Context, acc *store.WechatAccount, routeProxy string, expireOnReject bool) {
 	renew := a.renewNativeSession
 	if renew == nil {
 		renew = a.pool.RenewNativeSession
@@ -185,7 +216,7 @@ func (a *App) runNativeKeepAlive(ctx context.Context, acc *store.WechatAccount, 
 		fields.Rejections = eventRejections(err)
 		a.events.Emit("keepalive.native_failed", fields)
 		var aaRejected *protocol.AutoAuthRejectedError
-		if errors.As(err, &aaRejected) && aaRejected.Stage == "business" && aaRejected.Code == -13 && !a.pool.HasReusableSession(ctx, acc.ID, routeProxy) {
+		if expireOnReject && errors.As(err, &aaRejected) && aaRejected.Stage == "business" && aaRejected.Code == -13 && !a.pool.HasReusableSession(ctx, acc.ID, routeProxy) {
 			applied, saveErr := a.db.ApplyCredentialRefresh(ctx, acc, "", nil, "expired")
 			if saveErr == nil && applied {
 				a.invalidateProxyLease(acc.ID)

@@ -102,7 +102,9 @@
       }catch(error){
         if(current!==sid||currentGeneration!==generation)return;
         if(error.status===410){stop();stopExpiry();setState('授权链接已失效，请让发起方重新生成','error');$('retry').classList.add('hidden');}
-        else if(error.status===404||error.status===409&&!error.message.startsWith('buffer not ready')){
+        else if(error.data?.retryable===false){
+          stop();$('qr').textContent='本次授权已结束';setState(error.message,'error');$('retry').classList.remove('hidden');
+        }else if(error.status===404||error.status===409&&!error.message.startsWith('buffer not ready')){
           stop();setState(error.message,'error');$('retry').classList.remove('hidden');
         }else if((error.status===409||error.status===502)&&saveAttempts>0&&saveAttempts<12){
           setState('授权已确认，正在自动完成账号保存');setTimeout(()=>{if(current===sid&&currentGeneration===generation)poll();},1500);
