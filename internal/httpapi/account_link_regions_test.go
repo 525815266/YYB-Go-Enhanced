@@ -158,3 +158,54 @@ func assertScanKeepAliveDirect(t *testing.T, app *App, account *store.WechatAcco
 		t.Fatalf("direct refresh calls=%d renewed=%t err=%v", calls, renewed, err)
 	}
 }
+
+func TestAddAccountLinkSingleChannelSelection(t *testing.T) {
+	ctx := context.Background()
+	app := newLocationTestApp(t)
+	defer app.Close()
+
+	base, err := app.db.UpsertAccount(ctx, "base", "buffer", nil, nil, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/account-links", strings.NewReader(
+		fmt.Sprintf(`{"kind":"add","ref":"%d","allow_multi_channel":false,"product":"gameassist"}`, base.ID),
+	))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	app.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("create add link = %d %s", w.Code, w.Body.String())
+	}
+	var created struct {
+		Data struct {
+			Product string `json:"product"`
+			URL     string `json:"url"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created link: %v", err)
+	}
+	if created.Data.Product != "gameassist" {
+		t.Fatalf("created product = %q, want gameassist", created.Data.Product)
+	}
+	token := created.Data.URL[strings.LastIndex(created.Data.URL, "/")+1:]
+	metaReq := httptest.NewRequest(http.MethodGet, "/account-link/"+token+"/meta", nil)
+	metaW := httptest.NewRecorder()
+	app.Handler().ServeHTTP(metaW, metaReq)
+	if metaW.Code != http.StatusOK {
+		t.Fatalf("meta status = %d %s", metaW.Code, metaW.Body.String())
+	}
+	var meta struct {
+		Data struct {
+			Product           string `json:"product"`
+			AllowMultiChannel bool   `json:"allow_multi_channel"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(metaW.Body.Bytes(), &meta); err != nil {
+		t.Fatalf("decode meta: %v", err)
+	}
+	if meta.Data.Product != "gameassist" || meta.Data.AllowMultiChannel {
+		t.Fatalf("meta = %#v, want product=gameassist allow_multi_channel=false", meta.Data)
+	}
+}

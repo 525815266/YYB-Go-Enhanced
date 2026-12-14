@@ -17,7 +17,7 @@
     <h1>YYB Go 账号授权</h1>
     <p id="intro">这是一次性扫码授权链接，扫码账号不匹配时不会写入任何账号数据。</p>
     <div class="notice"><strong>仅限现场扫码</strong>请直接使用微信扫一扫完成授权，不要保存、转发或从相册识别二维码。刷新页面只会重新生成二维码，不会提前消耗授权链接。</div>
-    <div class="scan-channel"><label for="scanProduct">扫码渠道</label><select id="scanProduct"><option value="appstore">YYB</option><option value="pcmgr">PCMgr</option><option value="gameassist">GameAssist</option></select><small id="channelHint">扫码成功后自动保存。</small></div>
+    <div class="scan-channel"><label for="scanProduct">扫码渠道</label><select id="scanProduct"><option value="appstore">YYB · 应用宝</option><option value="pcmgr">PCMgr · 腾讯电脑管家</option><option value="gameassist">GameAssist · 腾讯手游助手</option><option value="ldplayer">LDPlayer · 雷电模拟器（实验）</option><option value="qbbrowser">QQ浏览器 · QQ浏览器独立扫码</option></select><small id="channelHint">扫码成功后自动保存。</small></div>
     <section class="scan-channel hidden" id="linkRegion" aria-label="扫码代理地区">
       <small id="linkRegionStatus" role="status">正在按当前网络推荐省市。</small>
       <small>地区代理仅用于本次授权，扫码成功后服务器直连保活。</small>
@@ -42,7 +42,7 @@
     const token=location.pathname.split('/').filter(Boolean).pop();
     const $=id=>document.getElementById(id);let sid='',timer=null,expiryTimer=null,pollBusy=false,linkExpiresAt=0,saveAttempts=0;
 	let generation=0,meta=null,selectedProduct='',confirmedProduct='',saving=false,completed=false,scanRegion=null,started=false;
-    $('scanProduct').replaceChildren(...scanChannels().map(channel=>{const option=document.createElement('option');option.value=channel.id;option.textContent=channel.name;return option;}));
+    $('scanProduct').replaceChildren(...scanChannels().map(channel=>{const option=document.createElement('option');option.value=channel.id;option.textContent=channel.description?`${channel.name} · ${channel.description}`:channel.name;return option;}));
     async function api(path,options={}){const response=await fetch(`/account-link/${encodeURIComponent(token)}${path}`,{cache:'no-store',...options,headers:{'Content-Type':'application/json',...(options.headers||{})}});const text=await response.text();let data;try{data=text?JSON.parse(text):null}catch{const error=new Error(`服务返回异常（HTTP ${response.status}）`);error.status=response.status;throw error}if(!response.ok){const error=new Error(data?.msg||'链接已失效或授权失败');error.status=response.status;error.data=data?.data;throw error}return data.data??data}
     function setState(text,kind=''){ $('state').textContent=text;$('state').className=`state ${kind}` }
     function stop(){if(timer){clearInterval(timer);timer=null}}
@@ -118,6 +118,13 @@
     $('scanProduct').addEventListener('change',async()=>{
       const next=$('scanProduct').value;
       if(saving){$('scanProduct').value=selectedProduct;return;}
+      if(!started){
+        if(meta&&meta.kind==='update'&&!await confirmScanChannelSwitch({from:selectedProduct,to:next,account:`账号 ID ${meta.account_id}`})){
+          $('scanProduct').value=selectedProduct;return;
+        }
+        selectedProduct=next;confirmedProduct=meta&&meta.kind==='update'?next:'';
+        renderChannelHint();return;
+      }
       stop();++generation;$('scanProduct').disabled=true;
       try{
         if(meta.kind==='update'&&!await confirmScanChannelSwitch({from:selectedProduct,to:next,account:`账号 ID ${meta.account_id}`})){
@@ -148,7 +155,8 @@
       $('scanProduct').value=selectedProduct;startExpiry(data.expires_at);renderChannelHint();
       if(data.regional_proxy_required && !data.regional_proxy)throw new Error('链接的扫码代理配置档已不可用，请联系发起人重新生成链接');
       if(data.regional_proxy && window.AccountLinkRegion){
-        $('scanProduct').disabled=true;
+        if(data.allow_multi_channel){document.querySelector('.scan-channel').classList.add('hidden');$('scanProduct').disabled=true;}
+        else{$('scanProduct').disabled=false;}
         $('qr').textContent='确认地区后生成二维码';
         setState('请选择本次授权的连接设置');
         AccountLinkRegion.init(api,startAuthorization,data.regional_proxy_required);

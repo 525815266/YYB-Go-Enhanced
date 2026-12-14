@@ -105,7 +105,7 @@
           <label class="multi-switch" for="multiScanSwitch"><input type="checkbox" id="multiScanSwitch" role="switch" autocomplete="off"><span class="multi-track" aria-hidden="true"></span><span>多渠道扫码</span></label>
           <small class="multi-hint" id="multiScanHint">同一个微信依次扫多个渠道的码，自动合并成一个账号，脚本只需保留主账号。</small>
         </div>
-        <div class="field single-only" id="scanProductField"><label for="scanProduct">扫码渠道</label><select class="input" id="scanProduct"><option value="appstore">YYB</option><option value="pcmgr">PCMgr</option><option value="gameassist">GameAssist</option></select><small>切换会重新生成二维码。要保留原 ID 换渠道，请使用账号的“更新”入口。</small></div>
+        <div class="field single-only" id="scanProductField"><label for="scanProduct">扫码渠道</label><select class="input" id="scanProduct"><option value="appstore">YYB · 应用宝</option><option value="pcmgr">PCMgr · 腾讯电脑管家</option><option value="gameassist">GameAssist · 腾讯手游助手</option><option value="ldplayer">LDPlayer · 雷电模拟器（实验）</option><option value="qbbrowser">QQ浏览器 · QQ浏览器独立扫码</option></select><small>未开启多渠道时可单选本次扫码渠道，切换后会重新生成二维码。要保留原 ID 换渠道，请使用账号的“更新”入口。</small></div>
         <details class="proxy-options" id="scanProxyOptions">
           <summary>登录网络代理</summary>
           <div class="proxy-grid">
@@ -224,7 +224,7 @@
     </section>
   </main>
   <script src="/static/js/scan-channel.js?v=094"></script>
-  <script src="/static/js/scan-multi.js?v=20261212"></script>
+  <script src="/static/js/scan-multi.js?v=20261214"></script>
   <script>
     const $ = id => document.getElementById(id);
     const QR_TTL = 110;
@@ -442,8 +442,8 @@
 		$('authMethodDescription').textContent=quick?'可选择本机微信确认或手机扫码':'请用手机微信扫一扫完成授权';
 		$('qrModeNote').hidden=true;
 	}
-	$('scanProduct').addEventListener('change',async()=>{if(!scanStarted)return;await stopSingle();startSingle();});
-	function fillChannelOptions(){const select=$('scanProduct'),current=select.value;select.replaceChildren(...scanChannels().map(channel=>{const option=document.createElement('option');option.value=channel.id;option.textContent=channel.name;return option;}));if([...select.options].some(option=>option.value===current))select.value=current;}
+	$('scanProduct').addEventListener('change',async()=>{channelMode();if(!scanStarted)return;await stopSingle();startSingle();});
+	function fillChannelOptions(){const select=$('scanProduct'),current=select.value;select.replaceChildren(...scanChannels().map(channel=>{const option=document.createElement('option');option.value=channel.id;option.textContent=channel.description?`${channel.name} · ${channel.description}`:channel.name;return option;}));if([...select.options].some(option=>option.value===current))select.value=current;}
 	async function stopSingle(){qrGeneration+=1;stopTimers();clearQuick();await retireQR();}
 	function startSingle(){channelMode();showMode('qr');}
 	function bootScan(){
@@ -455,18 +455,44 @@
 	}
 	$('scanOnly').addEventListener('change',showProxyChoice);
 	loadScanChannels().then(fillChannelOptions)
-		.then(()=>Promise.all([initializeProxyOptions(),api('GET','/api/scan-settings').then(settings=>{$('scanProduct').value=settings.effective;})]))
+		.then(()=>Promise.all([initializeProxyOptions(),api('GET','/api/scan-settings').then(settings=>{$('scanProduct').value=settings.effective;channelMode();})]))
 		.catch(error=>setStatus(error.message,'error'))
 		.then(async()=>{
-			const profile=proxyProfiles.find(p=>p.provider==='ipzan'||p.provider==='juliang');
-			if(!profile||new URLSearchParams(location.search).get('ref'))return bootScan();
+			if(new URLSearchParams(location.search).get('ref'))return bootScan();
+			const regionCheck=await api('GET','/api/proxy-location/check').catch(()=>({cross_region:false}));
+			if(!regionCheck||!regionCheck.cross_region){
+				$('scanProxyOptions').open=false;
+				$('scanProxyMode').value='direct';
+				appliedProxy={mode:'direct'};
+				toggleProxyFields();
+				$('scanProxyMessage').textContent=(regionCheck&&regionCheck.reason)||'默认直连';
+				return bootScan();
+			}
 			$('scanProxyOptions').open=true;
-			$('scanProxyMode').value='profile';$('scanProxyProfile').value=profile.id;$('scanOnly').checked=true;
-			$('refreshBtn').disabled=true;$('modeSwitch').hidden=true;
-			$('qrWrap').textContent='确认省市后生成二维码';
-			toggleProxyFields();
-			await recommendLocation(false);
-			if(pendingLocation&&!scanStarted&&$('scanProxyMode').value==='profile'&&$('scanProvince').value==='all')await useRecommendedLocation();
+			$('refreshBtn').disabled=true;
+			$('modeSwitch').hidden=true;
+			$('qrWrap').textContent='检测到异地访问，请确认代理设置后生成二维码';
+			setStatus('检测到当前地区与部署机器不一致，请确认代理设置');
+			const clientPlace=[regionCheck.client_location?.province,regionCheck.client_location?.city].filter(Boolean).join(' · ')||'当前网络';
+			const serverPlace=[regionCheck.server_location?.province,regionCheck.server_location?.city].filter(Boolean).join(' · ')||'部署机器';
+			const profile=proxyProfiles.find(p=>p.provider==='ipzan'||p.provider==='juliang');
+			if(profile){
+				$('scanProxyMode').value='profile';$('scanProxyProfile').value=profile.id;$('scanOnly').checked=true;
+				toggleProxyFields();
+				if(regionCheck.client_location&&regionCheck.client_location.matched&&regionCheck.client_location.province_code){
+					pendingLocation=regionCheck.client_location;
+					await useRecommendedLocation();
+					$('scanProxyMessage').textContent=$('scanCity').value
+						?`检测到当前地区（${clientPlace}）与部署机器（${serverPlace}）不一致，已预填代理地区，确认后点击“应用到授权”（也可切换直连）。`
+						:`检测到当前地区（${clientPlace}）与部署机器（${serverPlace}）不一致，已匹配省份，请选择城市后点击“应用到授权”（也可切换直连）。`;
+				}else{
+					$('scanProxyMessage').textContent=`检测到当前地区（${clientPlace}）与部署机器（${serverPlace}）不一致，请选择代理省市后点击“应用到授权”（也可切换直连）。`;
+				}
+			}else{
+				$('scanProxyMode').value='direct';
+				toggleProxyFields();
+				$('scanProxyMessage').textContent=`检测到当前地区（${clientPlace}）与部署机器（${serverPlace}）不一致，建议配置代理后点击“应用到授权”；如需直接扫码，可直接点击“应用到授权”以直连继续。`;
+			}
 		})
 		.catch(error=>{setStatus(error.message,'error');if(scanStarted)startSingle();});
   </script>

@@ -407,9 +407,15 @@
   // waits for init() and then runs in order.
   const toggle = $('multiScanSwitch');
   if (toggle) {
+    if (!new URLSearchParams(location.search).get('ref')) {
+      const initialMulti = new URLSearchParams(location.search).get('multi') === '1' || remembered();
+      toggle.checked = initialMulti;
+      document.body.classList.toggle('multi-on', initialMulti);
+    }
     toggle.addEventListener('change', event => {
       const on = event.target.checked;
       remember(on);
+      document.body.classList.toggle('multi-on', on);
       queue = queue.then(() => setActive(on)).catch(() => {});
     });
   }

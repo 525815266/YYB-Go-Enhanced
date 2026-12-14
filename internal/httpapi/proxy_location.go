@@ -10,7 +10,18 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
+
+const serverLocationCacheTTL = 10 * time.Minute
+
+type scanRegionCheck struct {
+	CrossRegion    bool           `json:"cross_region"`
+	SameNetwork    bool           `json:"same_network,omitempty"`
+	ClientLocation *proxyLocation `json:"client_location,omitempty"`
+	ServerLocation *proxyLocation `json:"server_location,omitempty"`
+	Reason         string         `json:"reason,omitempty"`
+}
 
 var (
 	publicIPLocationEndpoint = "http://ip-api.com/json/"
@@ -67,12 +78,98 @@ func (a *App) lookupProxyLocation(ctx context.Context, r *http.Request, body pro
 	return proxyLocation{}, fmt.Errorf("无法识别当前设备的公网城市，请用手机定位或手动选择")
 }
 
-func publicLocationIP(r *http.Request) string {
-	ip := net.ParseIP(strings.TrimSpace(clientIP(r)))
-	if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() {
-		return ""
+func (a *App) handleProxyLocationCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
 	}
-	return ip.String()
+	ip := publicLocationIP(r)
+	if ip == "" {
+		writeJSON(w, http.StatusOK, scanRegionCheck{
+			CrossRegion: false,
+			SameNetwork: true,
+			Reason:      "局域网或本机访问，默认直连",
+		})
+		return
+	}
+	clientLoc, err := a.lookupPublicIP(r.Context(), ip, "client_public_ip")
+	serverLoc, serr := a.serverPublicLocation(r.Context())
+	if err != nil || serr != nil {
+		writeJSON(w, http.StatusOK, scanRegionCheck{
+			CrossRegion: false,
+			Reason:      "未能确认跨地区，默认直连",
+		})
+		return
+	}
+	same := locationsSameRegion(clientLoc, serverLoc)
+	clientLoc.IP = ""
+	serverLoc.IP = ""
+	if same {
+		writeJSON(w, http.StatusOK, scanRegionCheck{
+			CrossRegion:    false,
+			ClientLocation: &clientLoc,
+			ServerLocation: &serverLoc,
+			Reason:         "当前网络与部署机器同地区，默认直连",
+		})
+		return
+	}
+	if err := a.matchProxyLocation(r.Context(), &clientLoc); err != nil {
+		clientLoc.Matched = false
+	}
+	writeJSON(w, http.StatusOK, scanRegionCheck{
+		CrossRegion:    true,
+		ClientLocation: &clientLoc,
+		ServerLocation: &serverLoc,
+		Reason:         "检测到当前网络与部署机器不在同一地区",
+	})
+}
+
+func (a *App) serverPublicLocation(ctx context.Context) (proxyLocation, error) {
+	endpoint := publicIPLocationEndpoint
+	a.serverLocMu.Lock()
+	if a.serverLoc != nil && a.serverLocEndpoint == endpoint && time.Since(a.serverLocAt) < serverLocationCacheTTL {
+		cached := *a.serverLoc
+		a.serverLocMu.Unlock()
+		return cached, nil
+	}
+	a.serverLocMu.Unlock()
+
+	loc, err := a.lookupPublicIP(ctx, "", "server_public_ip")
+	if err != nil {
+		return proxyLocation{}, err
+	}
+	a.serverLocMu.Lock()
+	copyLoc := loc
+	a.serverLoc = &copyLoc
+	a.serverLocAt = time.Now()
+	a.serverLocEndpoint = endpoint
+	a.serverLocMu.Unlock()
+	return loc, nil
+}
+
+func locationsSameRegion(client, server proxyLocation) bool {
+	if client.IP != "" && server.IP != "" && client.IP == server.IP {
+		return true
+	}
+	cp, sp := normalizeRegionName(client.Province), normalizeRegionName(server.Province)
+	if cp == "" || sp == "" || cp != sp {
+		return false
+	}
+	cc, sc := normalizeRegionName(client.City), normalizeRegionName(server.City)
+	if cc != "" && sc != "" {
+		return cc == sc
+	}
+	return true
+}
+
+func publicLocationIP(r *http.Request) string {
+	for _, candidate := range []string{clientIP(r), r.Header.Get("X-Real-IP")} {
+		ip := net.ParseIP(strings.TrimSpace(candidate))
+		if ip != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() {
+			return ip.String()
+		}
+	}
+	return ""
 }
 
 func (a *App) lookupPublicIP(ctx context.Context, ip, source string) (proxyLocation, error) {

@@ -990,7 +990,7 @@
   <link rel="stylesheet" href="/static/css/scan-channel.css?v=049">
   <link rel="stylesheet" href="/static/css/multi-channel.css?v=20261109">
   <script src="/static/js/scan-channel.js?v=094"></script>
-  <script src="/static/js/fleet-ui.js?v=20261109"></script>
+  <script src="/static/js/fleet-ui.js?v=20261214"></script>
 </head>
 <body>
   <div class="app">
@@ -1286,7 +1286,7 @@
         </div>
         <div class="field" id="accountLinkProductField">
           <label for="accountLinkProduct">本次扫码渠道</label>
-          <select class="input" id="accountLinkProduct"><option value="appstore">YYB</option><option value="pcmgr">PCMgr</option><option value="gameassist">GameAssist</option></select>
+          <select class="input" id="accountLinkProduct"><option value="appstore">YYB · 应用宝</option><option value="pcmgr">PCMgr · 腾讯电脑管家</option><option value="gameassist">GameAssist · 腾讯手游助手</option><option value="ldplayer">LDPlayer · 雷电模拟器（实验）</option><option value="qbbrowser">QQ浏览器 · QQ浏览器独立扫码</option></select>
           <span class="field-note" id="accountLinkProductNote">切换前会说明影响，扫码成功后保留原账号 ID。</span>
         </div>
         <div class="field">
@@ -1347,7 +1347,8 @@
       // first render, so opening the page never replays failures that are old.
       expiredSeen: null,
       syncingAccount: false,
-      panelEnvName: "YYB_SERVER"
+      panelEnvName: "YYB_SERVER",
+      defaultScanProduct: "appstore"
     };
 
     const $ = id => document.getElementById(id);
@@ -2204,18 +2205,27 @@
       }
     }
 
+    function syncAccountLinkProductUI() {
+      const multi = $("accountLinkMulti").checked;
+      const isUpdate = pendingAccountLinkKind === "update";
+      $("accountLinkProductField").hidden = false;
+      $("accountLinkProduct").disabled = multi;
+      $("accountLinkProductNote").textContent = multi
+        ? (isUpdate ? "多渠道分别保存并归组，保留原账号渠道和 ID。" : "已开启多渠道授权，扫码人可依次扫多个渠道并自动归组。")
+        : (isUpdate ? "切换前会说明影响，扫码成功后保留原账号 ID。" : "未开启多渠道时，可单选本次新增账号的扫码渠道。");
+    }
+
     function openAccountLinkDialog(kind) {
       const account = getSelectedAccount();
       if (!account) return;
       const defaultMinutes = kind === "update" ? 10 : 30;
+      const initialProduct = kind === "update" ? (account.scan_product || "appstore") : (state.defaultScanProduct || "appstore");
       pendingAccountLinkKind = kind;
       pendingAccountLinkAccount = account;
-      confirmedAccountLinkProduct = account.scan_product || "appstore";
-      $("accountLinkProduct").value = confirmedAccountLinkProduct;
+      confirmedAccountLinkProduct = initialProduct;
+      $("accountLinkProduct").value = initialProduct;
       $("accountLinkMulti").checked = false;
-      $("accountLinkProduct").disabled = false;
-      $("accountLinkProductNote").textContent = "切换前会说明影响，扫码成功后保留原账号 ID。";
-      $("accountLinkProductField").hidden = kind !== "update";
+      syncAccountLinkProductUI();
       $("accountLinkDialogTitle").textContent = kind === "update" ? "生成更新链接" : "生成新增链接";
       $("accountLinkDialogDescription").textContent = kind === "update"
         ? `更新 ${account.remark || account.nickname || `账号 ${account.id}`}，可为本次链接选择渠道`
@@ -2278,7 +2288,7 @@
       anotherButton.textContent = "正在生成";
       try {
         const multi = $("accountLinkMulti").checked;
-        const product = kind === "update" ? (multi ? account.scan_product || "appstore" : $("accountLinkProduct").value) : "";
+        const product = multi ? (kind === "update" ? (account.scan_product || "appstore") : "") : $("accountLinkProduct").value;
         const scanProxy = $("accountLinkScanProxy").value;
         const result = await api("POST", "/api/account-links", { kind, ref: String(account.id), ttl_seconds: minutes * 60, product, allow_multi_channel:multi, confirm_switch:!multi && kind === "update" && product !== (account.scan_product || "appstore") && product === confirmedAccountLinkProduct, scan_proxy_profile_id: scanProxy ? Number(scanProxy) : null });
         const shareText = accountLinkShareText(kind, account, result.url);
@@ -2537,16 +2547,15 @@
     $("updateAccountLinkBtn").addEventListener("click", () => openAccountLinkDialog("update"));
     $("addAccountLinkBtn").addEventListener("click", () => openAccountLinkDialog("add"));
     $("accountLinkConfigPane").addEventListener("submit", event => { event.preventDefault(); createAccountLink(); });
-    $("accountLinkMulti").addEventListener("change", () => {
-      $("accountLinkProduct").disabled = $("accountLinkMulti").checked;
-      $("accountLinkProductNote").textContent = $("accountLinkMulti").checked
-        ? "多渠道分别保存并归组，保留原账号渠道和 ID。"
-        : "切换前会说明影响，扫码成功后保留原账号 ID。";
-    });
+    $("accountLinkMulti").addEventListener("change", syncAccountLinkProductUI);
     $("accountLinkProduct").addEventListener("change", async () => {
       const account = pendingAccountLinkAccount;
       if (!account) return;
       const product = $("accountLinkProduct").value;
+      if (pendingAccountLinkKind !== "update") {
+        confirmedAccountLinkProduct = product;
+        return;
+      }
       $("accountLinkGenerateBtn").disabled = true;
       try {
         if (product !== (account.scan_product || "appstore") && !await confirmScanChannelSwitch({from:account.scan_product || "appstore",to:product,account:`账号 ID ${account.id}`})) {
@@ -2616,6 +2625,7 @@
     loadFeatures();
     // The channel list is the server's; cards and the update dialog redraw when it differs from the built-in one.
     loadScanChannels().then(() => { FleetUI.fillLinkProducts(); if (state.accounts.length) renderAccounts(); });
+    api("GET", "/api/scan-settings").then(settings => { if (settings && settings.effective) state.defaultScanProduct = settings.effective; }).catch(() => {});
     loadAccounts().then(() => {
       const focusTarget = new URLSearchParams(location.search).get("focus");
       if (focusTarget === "accounts" || focusTarget === "test") document.getElementById(focusTarget === "accounts" ? "accountWorkspace" : "callWorkspace")?.scrollIntoView({ block:"start" });

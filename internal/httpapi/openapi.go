@@ -334,6 +334,10 @@ func newOpenAPISpec() map[string]any {
 					jsonOptionalRequestBody(refSchema("ProxyLocationRequest")),
 					defaulted(map[string]any{"200": jsonResponse("匹配到供应商省市编码的推荐地区，仅用于预填。", refSchema("ProxyLocationResponse"))})),
 			},
+			"/api/proxy-location/check": map[string]any{
+				"get": openAPIOperation([]string{"proxy-profiles"}, "对比访问端与部署机器公网 IP 地区，判断是否需要提醒配置代理", nil, nil,
+					defaulted(map[string]any{"200": jsonResponse("是否跨地区及脱敏后的双方地区信息。", freeFormObjectSchema("跨地区检测结果。"))})),
+			},
 			"/api/qinglong/status": map[string]any{
 				"get": openAPIOperation(
 					[]string{"qinglong"}, "检查自动化面板连接状态", nil, nil,

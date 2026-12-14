@@ -322,7 +322,7 @@
     select.replaceChildren(...scanChannels().map(channel => {
       const option = document.createElement('option');
       option.value = channel.id;
-      option.textContent = channel.name;
+      option.textContent = channel.description ? `${channel.name} · ${channel.description}` : channel.name;
       return option;
     }));
     if ([...select.options].some(option => option.value === current)) select.value = current;

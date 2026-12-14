@@ -163,6 +163,10 @@ type App struct {
 	keepAliveRetryAt  map[int64]time.Time
 	panelSyncMu       sync.Mutex
 	accountLinkMu     sync.Mutex
+	serverLocMu       sync.Mutex
+	serverLoc         *proxyLocation
+	serverLocAt       time.Time
+	serverLocEndpoint string
 
 	keepAliveCancel   context.CancelFunc
 	keepAliveDone     chan struct{}
@@ -532,6 +536,7 @@ func (a *App) Handler() http.Handler {
 	router.Any("/api/proxy-profiles", gin.WrapF(a.handleProxyProfiles))
 	router.Any("/api/proxy-profiles/*path", gin.WrapF(a.handleProxyProfiles))
 	router.Any("/api/proxy-location/recommend", gin.WrapF(a.handleProxyLocationRecommend))
+	router.Any("/api/proxy-location/check", gin.WrapF(a.handleProxyLocationCheck))
 	router.Any("/api/qinglong/status", gin.WrapF(a.handleQingLongStatus))
 	router.Any("/api/qinglong/config", gin.WrapF(a.handleQingLongConfig))
 	router.Any("/api/qinglong/sync", gin.WrapF(a.handleQingLongSync))
