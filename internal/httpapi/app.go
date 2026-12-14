@@ -328,7 +328,6 @@ func NewApp(cfg Config) (*App, error) {
 		refreshCredentials: qrClient.LoginBuffers().RefreshCredentials,
 		checkLogin:         qrClient.LoginBuffers().CheckLogin,
 		fetchLoginBuffer:   qrClient.LoginBuffers().FetchLoginBuffer,
-		exchangeAuthCode:   qrClient.GetLoginBufferFromCode,
 		fetchUserInfo:      qrClient.LoginBuffers().FetchUserInfo,
 		qinglong:           newQingLongClient(cfg.QingLongType, cfg.QingLongURL, cfg.QingLongClientID, cfg.QingLongSecret, cfg.RequestTimeout),
 		notifier:           newOfflineNotifier(offlineNotifyTimeout),

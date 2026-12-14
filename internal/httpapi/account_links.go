@@ -33,6 +33,19 @@ const (
 	maxActiveAddLinks           = 50
 )
 
+func accountDeviceIdentity(acc *store.WechatAccount) (guid, qimei string) {
+	if acc == nil || acc.Credentials == nil {
+		return "", ""
+	}
+	if v, ok := acc.Credentials["device_guid"].(string); ok {
+		guid = v
+	}
+	if v, ok := acc.Credentials["device_qimei36"].(string); ok {
+		qimei = v
+	}
+	return guid, qimei
+}
+
 const accountLinkCleanupInterval = 10 * time.Minute
 
 func (a *App) startAccountLinkCleanup() {
@@ -656,7 +669,11 @@ func (a *App) handleAccountLinkQRCreate(w http.ResponseWriter, r *http.Request, 
 		writeError(w, status, err.Error())
 		return
 	}
-	img, err := client.GetQRCodeImageForProduct(r.Context(), product)
+	boundGUID, boundQimei := "", ""
+	if link.Kind == accountLinkKindUpdate {
+		boundGUID, boundQimei = accountDeviceIdentity(base)
+	}
+	img, err := client.GetQRCodeImageForProductWithDevice(r.Context(), product, boundGUID, boundQimei)
 	if err != nil {
 		if body.Region != nil {
 			writeError(w, http.StatusBadGateway, "通过地区代理生成二维码失败，可重新生成")

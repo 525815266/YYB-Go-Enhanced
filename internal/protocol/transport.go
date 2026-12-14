@@ -106,6 +106,13 @@ func NewHTTPTransport(proxyValue string, fallbackDirect bool) (*http.Transport, 
 	return transport, nil
 }
 
+// DialTCP dials host:port directly or through proxyValue (socks5:// or
+// http-connect://), respecting context cancellation, YYB_FORCE_IPV4, and
+// optional direct fallback.
+func DialTCP(ctx context.Context, host string, port int, timeout time.Duration, proxyValue string, fallbackDirect bool) (net.Conn, error) {
+	return dialTCP(ctx, host, port, timeout, proxyValue, fallbackDirect)
+}
+
 func dialTCP(ctx context.Context, host string, port int, timeout time.Duration, proxyValue string, fallbackDirect bool) (net.Conn, error) {
 	proxy, err := parseTCPProxy(proxyValue)
 	if err != nil {

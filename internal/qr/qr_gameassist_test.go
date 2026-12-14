@@ -38,6 +38,7 @@ func TestOAuthURLGameAssist(t *testing.T) {
 }
 
 func TestOAuthURLUnsupportedProductStillRejected(t *testing.T) {
+	stubAppstoreRegister(t)
 	if _, err := OAuthURL("bogus"); err == nil {
 		t.Fatal("unknown product must fail")
 	}

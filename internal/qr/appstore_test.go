@@ -52,6 +52,7 @@ func appstoreFixture(t *testing.T, rt roundTripFunc) (*Client, *Session) {
 }
 
 func TestAppstoreOAuthSessionState(t *testing.T) {
+	registered := stubAppstoreRegister(t)
 	previous := ""
 	for _, product := range []string{"", "appstore"} {
 		raw, err := OAuthURL(product)
@@ -67,6 +68,9 @@ func TestAppstoreOAuthSessionState(t *testing.T) {
 			t.Fatal("invalid state or nested redirect encoding")
 		}
 		previous = state
+	}
+	if len(registered()) != 2 {
+		t.Fatalf("registered count = %d, want 2", len(registered()))
 	}
 }
 
@@ -101,6 +105,7 @@ func TestAppstoreCallbackFailureIsFinal(t *testing.T) {
 }
 
 func TestQuickAppstoreTicketTimeoutAfterExchange(t *testing.T) {
+	stubAppstoreRegister(t)
 	callbacks, tickets := 0, 0
 	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodGet {
@@ -240,6 +245,7 @@ func TestAppstoreCallbackSendsClientIdentityHeadersAndCookies(t *testing.T) {
 }
 
 func TestCreateAppstoreSessionBindsGUIDAndQimei36(t *testing.T) {
+	stubAppstoreRegister(t)
 	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if ua := r.Header.Get("User-Agent"); !strings.Contains(ua, "YYBAppClient/") {
 			t.Fatalf("qrconnect User-Agent = %q, want YYBAppClient/<version>", ua)
@@ -267,14 +273,15 @@ func TestCreateAppstoreSessionBindsGUIDAndQimei36(t *testing.T) {
 }
 
 func TestQuickAppstoreLoginSendsRequiredCallbackHeaders(t *testing.T) {
-	state, err := randomHex(16)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var gotQimei string
+	registered := stubAppstoreRegister(t)
+	var gotState, gotGUIDCookie, gotQimei string
 	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodGet {
-			gotQimei = assertCallbackIdentityHeaders(t, r, state)
+			gotState = r.URL.Query().Get("state")
+			if c, err := r.Cookie("guid"); err == nil {
+				gotGUIDCookie = c.Value
+			}
+			gotQimei = assertCallbackIdentityHeaders(t, r, gotState)
 			return &http.Response{
 				Request:    r,
 				StatusCode: http.StatusOK,
@@ -293,11 +300,26 @@ func TestQuickAppstoreLoginSendsRequiredCallbackHeaders(t *testing.T) {
 		transport:    rt,
 		loginBuffers: protocol.NewLoginBufferClientWithHTTPClient(&http.Client{Transport: rt}, time.Second),
 	}
-	res, err := c.GetLoginBufferFromCode(context.Background(), "quick-code", state)
+	res, err := c.GetLoginBufferFromCode(context.Background(), "quick-code", "browser-supplied-state")
 	if err != nil {
 		t.Fatalf("GetLoginBufferFromCode() error = %v", err)
 	}
-	if res.LoginBuffer != "quick-ticket" || !hex36RE.MatchString(gotQimei) {
-		t.Fatalf("unexpected result: buffer=%q qimei=%q", res.LoginBuffer, gotQimei)
+	if res.LoginBuffer != "quick-ticket" || !hex32RE.MatchString(gotState) || gotState == "browser-supplied-state" || gotGUIDCookie != gotState || !hex36RE.MatchString(gotQimei) {
+		t.Fatalf("unexpected result: state=%q cookie=%q qimei=%q", gotState, gotGUIDCookie, gotQimei)
+	}
+	if res.Credentials.DeviceGUID != gotState {
+		t.Fatalf("DeviceGUID = %q, want %q", res.Credentials.DeviceGUID, gotState)
+	}
+
+	const bound = "3fe3a92a0f5c32debd8dc2f8df1c2192"
+	resBound, err := c.GetLoginBufferFromCodeForProductDevice(context.Background(), "quick-code-2", "appstore", bound, bound, "")
+	if err != nil {
+		t.Fatalf("GetLoginBufferFromCodeForProductDevice() error = %v", err)
+	}
+	if gotState != bound || gotGUIDCookie != bound || resBound.Credentials.DeviceGUID != bound {
+		t.Fatalf("bound device not reused: state=%q cookie=%q creds=%q", gotState, gotGUIDCookie, resBound.Credentials.DeviceGUID)
+	}
+	if len(registered()) != 1 {
+		t.Fatalf("expected registration only for unbound quick login, got %d", len(registered()))
 	}
 }

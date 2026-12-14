@@ -11,6 +11,7 @@ import (
 )
 
 func TestScanChannelsUseIndependentOAuthIdentities(t *testing.T) {
+	stubAppstoreRegister(t)
 	for _, product := range []string{"appstore", "pcmgr"} {
 		address, err := OAuthURL(product)
 		if err != nil {

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,6 +85,7 @@ func TestQuickLoginCreatesAccountAndRejectsReplay(t *testing.T) {
 		t.Fatalf("NewApp() error = %v", err)
 	}
 	defer app.Close()
+	app.qr = qr.NewClientWithTransport(time.Second, nil)
 
 	var exchangedCode, exchangedState string
 	app.exchangeAuthCode = func(_ context.Context, code, state string) (protocol.LoginBufferResult, error) {
@@ -174,6 +177,7 @@ func TestQuickLoginDisabledByDefault(t *testing.T) {
 		t.Fatalf("NewApp() error = %v", err)
 	}
 	defer app.Close()
+	app.qr = qr.NewClientWithTransport(time.Second, nil)
 
 	response := httptest.NewRecorder()
 	app.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/quick-login", nil))
@@ -188,6 +192,7 @@ func TestAppstoreCallbackRefusalStopsPollAndSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer app.Close()
+	app.qr = qr.NewClientWithTransport(time.Second, nil)
 	calls := 0
 	hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		calls++
@@ -253,6 +258,7 @@ func TestQQQuickSessionUsesRuntimeScopeAndRejectsWrongState(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer app.Close()
+	app.qr = qr.NewClientWithTransport(time.Second, nil)
 	w := httptest.NewRecorder()
 	app.handleQuickLoginRoot(w, httptest.NewRequest("POST", "/quick-login", bytes.NewBufferString(`{"product":"qbbrowser","proxy_mode":"direct"}`)))
 	var payload struct {
@@ -281,5 +287,134 @@ func TestQQQuickSessionUsesRuntimeScopeAndRejectsWrongState(t *testing.T) {
 	}
 	if _, ok := app.takeQuickSession(c.SessionID); ok {
 		t.Fatal("QQ quick session consumed twice")
+	}
+}
+
+func TestQuickLoginAppstoreReusesPreparedDeviceIdentity(t *testing.T) {
+	t.Setenv("GIN_MODE", "test")
+
+	app, err := NewApp(Config{
+		ResourceRoot:   t.TempDir(),
+		RequestTimeout: time.Second,
+		AvatarTimeout:  time.Second,
+		SessionTTL:     time.Minute,
+		QRSessionTTL:   time.Minute,
+		EnablePCLogin:  true,
+	})
+	if err != nil {
+		t.Fatalf("NewApp() error = %v", err)
+	}
+	defer app.Close()
+
+	var callbackState, callbackGUIDCookie string
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/pc_yyb/pcyyb_oauth":
+			callbackState = r.URL.Query().Get("state")
+			if c, err := r.Cookie("guid"); err == nil {
+				callbackGUIDCookie = c.Value
+			}
+			return &http.Response{
+				Request:    r,
+				StatusCode: http.StatusOK,
+				Header: http.Header{
+					"Set-Cookie": {
+						"openid=quick-reuse-openid; Path=/",
+						"accesstoken=quick-access; Path=/",
+						"refreshtoken=quick-refresh; Path=/",
+					},
+				},
+				Body: http.NoBody,
+			}, nil
+		case strings.Contains(r.URL.Path, "login_buffer"):
+			return &http.Response{
+				Request:    r,
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"code":0,"ext_info":{"list_s":{"login_buffer":{"value":["quick-reuse-ticket"]}}}}`)),
+			}, nil
+		default:
+			return &http.Response{
+				Request:    r,
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"code":0,"user_info":{"nick_name":"Quick Reuse"}}`)),
+			}, nil
+		}
+	})
+	mockQR := qr.NewClientWithTransport(time.Second, rt)
+	app.qr = mockQR
+	app.fetchUserInfo = mockQR.LoginBuffers().FetchUserInfo
+	if app.exchangeAuthCode != nil {
+		t.Fatal("expected production NewApp.exchangeAuthCode to be nil")
+	}
+
+	handler := app.Handler()
+	create := httptest.NewRecorder()
+	handler.ServeHTTP(create, httptest.NewRequest(http.MethodPost, "/quick-login", bytes.NewBufferString(`{"product":"appstore","mode":"direct"}`)))
+	if create.Code != http.StatusOK {
+		t.Fatalf("POST /quick-login status = %d, body = %s", create.Code, create.Body.String())
+	}
+	var created struct {
+		Data struct {
+			SessionID string `json:"session_id"`
+			State     string `json:"state"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(create.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode create response: %v", err)
+	}
+	firstState := created.Data.State
+	if len(firstState) != 32 {
+		t.Fatalf("prepared state = %q, want 32-char device guid", firstState)
+	}
+
+	confirmReq := httptest.NewRequest(
+		http.MethodPost,
+		"/quick-login/"+created.Data.SessionID+"/confirm",
+		bytes.NewBufferString(`{"redirect_url":"https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_oauth?login_type=WX&code=quick-code&state=`+firstState+`"}`),
+	)
+	confirm := httptest.NewRecorder()
+	handler.ServeHTTP(confirm, confirmReq)
+	if confirm.Code != http.StatusOK {
+		t.Fatalf("POST confirm status = %d, body = %s", confirm.Code, confirm.Body.String())
+	}
+	if callbackState != firstState || callbackGUIDCookie != firstState {
+		t.Fatalf("callback identity drifted from prepared session: want %s, got state=%q guid=%q",
+			firstState, callbackState, callbackGUIDCookie)
+	}
+
+	acc, err := app.db.GetAccountByOpenID(context.Background(), "quick-reuse-openid")
+	if err != nil || acc == nil {
+		t.Fatalf("GetAccountByOpenID() acc=%v err=%v", acc, err)
+	}
+	if gotGUID, _ := acc.Credentials["device_guid"].(string); gotGUID != firstState {
+		t.Fatalf("persisted device_guid = %q, want %q", gotGUID, firstState)
+	}
+}
+
+func TestQuickLoginRejectsBadProxyBeforeResolvingDevice(t *testing.T) {
+	t.Setenv("GIN_MODE", "test")
+
+	app, err := NewApp(Config{
+		ResourceRoot:   t.TempDir(),
+		RequestTimeout: time.Second,
+		AvatarTimeout:  time.Second,
+		SessionTTL:     time.Minute,
+		QRSessionTTL:   time.Minute,
+		EnablePCLogin:  true,
+	})
+	if err != nil {
+		t.Fatalf("NewApp() error = %v", err)
+	}
+	defer app.Close()
+	app.qr = qr.NewClientWithTransport(time.Second, nil)
+
+	w := httptest.NewRecorder()
+	app.Handler().ServeHTTP(w, httptest.NewRequest(
+		http.MethodPost,
+		"/quick-login",
+		bytes.NewBufferString(`{"product":"appstore","mode":"static","static_proxy":"invalid-proxy"}`),
+	))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (proxy must fail before device resolution); body=%s", w.Code, w.Body.String())
 	}
 }

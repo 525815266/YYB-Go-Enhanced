@@ -10,6 +10,7 @@ import (
 // actually start and must have its badge image; otherwise adding a channel to
 // the list alone would put a broken entry on every page.
 func TestEveryListedChannelCanStartAScan(t *testing.T) {
+	stubAppstoreRegister(t)
 	seen := map[string]bool{}
 	for _, channel := range ScanChannels() {
 		if channel.ID == "" || channel.Name == "" || channel.Badge == "" {

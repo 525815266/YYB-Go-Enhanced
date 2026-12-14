@@ -84,7 +84,10 @@ type LoginBufferCredentials struct {
 	Nickname               string                `json:"nickname"`
 	ExpiresAt              int64                 `json:"expires_at"`
 	ExpiresIn              int64                 `json:"expires_in"`
-	ExpirySource           string                `json:"expiry_source,omitempty"`
+	ExpirySource string `json:"expiry_source,omitempty"`
+	// DeviceGUID / DeviceQimei36 为应用宝渠道持久化绑定的账号独立设备标识。
+	DeviceGUID    string `json:"device_guid,omitempty"`
+	DeviceQimei36 string `json:"device_qimei36,omitempty"`
 }
 
 func CredentialsFromMap(m map[string]any) LoginBufferCredentials {
@@ -137,6 +140,8 @@ func CredentialsFromMap(m map[string]any) LoginBufferCredentials {
 		ExpiresAt:              expiresAt,
 		ExpiresIn:              expiresIn,
 		ExpirySource:           expirySource,
+		DeviceGUID:             stringFromMap(m, "device_guid"),
+		DeviceQimei36:          stringFromMap(m, "device_qimei36"),
 	}
 }
 
@@ -170,6 +175,12 @@ func (c LoginBufferCredentials) ToMap() map[string]any {
 	}
 	if c.Provider == "qbbrowser" {
 		result["qbbrowser"] = c.QBBrowser
+	}
+	if c.DeviceGUID != "" {
+		result["device_guid"] = c.DeviceGUID
+	}
+	if c.DeviceQimei36 != "" {
+		result["device_qimei36"] = c.DeviceQimei36
 	}
 	return result
 }

@@ -34,13 +34,15 @@ const (
 	OAuthRedirectURI  = "https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_oauth?login_type=WX"
 	OAuthScope        = "snsapi_login,snsapi_runtime_pcsdk"
 	callbackURL       = "https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_oauth"
-	appstoreUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.7559.248 Safari/537.36 YYBAppClient/5.10.7600.6722"
+	appstoreUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0 CefView/1.0 (Windows; en-us) YYBAppClient/5.10.7600.6722 Safari/537.36"
 	appstoreReferer   = "https://open.weixin.qq.com/"
 	qrBase            = "https://open.weixin.qq.com/connect/qrcode/"
-	longPollBase     = "https://long.open.weixin.qq.com/connect/l/qrconnect"
-	qrPollWait       = 35 * time.Second
-	qrPollLimit      = 40 * time.Second
+	longPollBase      = "https://long.open.weixin.qq.com/connect/l/qrconnect"
+	qrPollWait        = 35 * time.Second
+	qrPollLimit       = 40 * time.Second
 )
+
+func isAppstoreProduct(product string) bool { return product == "" || product == "appstore" }
 
 var (
 	uuidRE = regexp.MustCompile(`/connect/qrcode/([^"'>\s]+)`)
@@ -83,14 +85,31 @@ type PollResult struct {
 }
 
 type Client struct {
-	timeout      time.Duration
-	transport    http.RoundTripper
-	loginBuffers *protocol.LoginBufferClient
+	timeout        time.Duration
+	transport      http.RoundTripper
+	proxyValue     string
+	fallbackDirect bool
+	offlineMint    bool
+	loginBuffers   *protocol.LoginBufferClient
 }
 
 func NewClient(timeout time.Duration) *Client {
 	client, _ := NewClientWithProxy(timeout, "", false)
 	return client
+}
+
+// NewClientWithTransport 构造使用指定 RoundTripper 的离线测试客户端。
+func NewClientWithTransport(timeout time.Duration, transport http.RoundTripper) *Client {
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	httpClient := &http.Client{Timeout: timeout, Transport: transport}
+	return &Client{
+		timeout:      timeout,
+		transport:    transport,
+		offlineMint:  true,
+		loginBuffers: protocol.NewLoginBufferClientWithHTTPClient(httpClient, timeout),
+	}
 }
 
 func NewClientWithProxy(timeout time.Duration, proxyValue string, fallbackDirect bool) (*Client, error) {
@@ -100,10 +119,59 @@ func NewClientWithProxy(timeout time.Duration, proxyValue string, fallbackDirect
 	}
 	httpClient := &http.Client{Timeout: timeout, Transport: transport}
 	return &Client{
-		timeout:      timeout,
-		transport:    transport,
-		loginBuffers: protocol.NewLoginBufferClientWithHTTPClient(httpClient, timeout),
+		timeout:        timeout,
+		transport:      transport,
+		proxyValue:     strings.TrimSpace(proxyValue),
+		fallbackDirect: fallbackDirect,
+		loginBuffers:   protocol.NewLoginBufferClientWithHTTPClient(httpClient, timeout),
 	}, nil
+}
+
+func (c *Client) dialOptions() appstoreDialOptions {
+	if c == nil {
+		return appstoreDialOptions{}
+	}
+	return appstoreDialOptions{
+		ProxyValue:     c.proxyValue,
+		FallbackDirect: c.fallbackDirect,
+		Timeout:        c.timeout,
+	}
+}
+
+func (c *Client) resolveDevice(ctx context.Context, boundGUID, boundQimei string, ensureRegistered bool) (appstoreDevice, error) {
+	offline := c != nil && c.offlineMint
+	return resolveAppstoreDevice(ctx, boundGUID, boundQimei, c.dialOptions(), ensureRegistered, offline)
+}
+
+// QuickLoginAuth 保存快捷登录准备阶段生成的 OAuth 地址与绑定设备标识，供确认阶段复用。
+type QuickLoginAuth struct {
+	OAuthURL      string
+	DeviceGUID    string
+	DeviceQimei36 string
+}
+
+// PrepareQuickLogin 解析或生成一次快捷登录授权参数。
+func (c *Client) PrepareQuickLogin(ctx context.Context, product string) (QuickLoginAuth, error) {
+	if isAppstoreProduct(product) {
+		dev, err := c.resolveDevice(ctx, "", "", true)
+		if err != nil {
+			return QuickLoginAuth{}, err
+		}
+		oauth, err := oauthURLFor(product, &dev)
+		if err != nil {
+			return QuickLoginAuth{}, err
+		}
+		return QuickLoginAuth{
+			OAuthURL:      oauth,
+			DeviceGUID:    dev.GUID,
+			DeviceQimei36: dev.Qimei36,
+		}, nil
+	}
+	oauth, err := oauthURLFor(product, nil)
+	if err != nil {
+		return QuickLoginAuth{}, err
+	}
+	return QuickLoginAuth{OAuthURL: oauth}, nil
 }
 
 func (c *Client) LoginBuffers() *protocol.LoginBufferClient { return c.loginBuffers }
@@ -113,7 +181,12 @@ func (c *Client) GetQRCodeImage(ctx context.Context) (ImageResult, error) {
 }
 
 func (c *Client) GetQRCodeImageForProduct(ctx context.Context, product string) (ImageResult, error) {
-	sess, err := c.CreateSessionForProduct(ctx, product)
+	return c.GetQRCodeImageForProductWithDevice(ctx, product, "", "")
+}
+
+// GetQRCodeImageForProductWithDevice 在更新已有账号时复用其绑定的设备标识。
+func (c *Client) GetQRCodeImageForProductWithDevice(ctx context.Context, product, boundGUID, boundQimei string) (ImageResult, error) {
+	sess, err := c.CreateSessionForProductWithDevice(ctx, product, boundGUID, boundQimei)
 	if err != nil {
 		return ImageResult{}, err
 	}
@@ -129,15 +202,23 @@ func (c *Client) CreateSession(ctx context.Context) (*Session, error) {
 }
 
 func OAuthURL(product string) (string, error) {
+	return oauthURLFor(product, nil)
+}
+
+func oauthURLFor(product string, device *appstoreDevice) (string, error) {
 	switch product {
 	case "", "appstore":
-		state, err := randomHex(16)
-		if err != nil {
-			return "", err
+		dev := device
+		if dev == nil {
+			resolved, err := resolveAppstoreDevice(context.Background(), "", "", appstoreDialOptions{}, true, false)
+			if err != nil {
+				return "", err
+			}
+			dev = &resolved
 		}
 		return "https://open.weixin.qq.com/connect/qrconnect?" + url.Values{
 			"appid": {AppID}, "redirect_uri": {OAuthRedirectURI}, "scope": {OAuthScope},
-			"response_type": {"code"}, "state": {state}, "fast_login": {"1"}, "self_redirect": {"true"},
+			"response_type": {"code"}, "state": {dev.GUID}, "fast_login": {"1"}, "self_redirect": {"true"},
 		}.Encode(), nil
 	case "pcmgr":
 		return "https://open.weixin.qq.com/connect/qrconnect?" + url.Values{"appid": {pcmgr.HostAppID}, "redirect_uri": {"https://security.guanjia.qq.com/login"}, "response_type": {"code"}, "scope": {"snsapi_login,snsapi_runtime_pcsdk"}, "state": {"233"}, "self_redirect": {"true"}}.Encode(), nil
@@ -187,7 +268,21 @@ func OAuthURL(product string) (string, error) {
 }
 
 func (c *Client) CreateSessionForProduct(ctx context.Context, product string) (*Session, error) {
-	oauth, err := OAuthURL(product)
+	return c.CreateSessionForProductWithDevice(ctx, product, "", "")
+}
+
+// CreateSessionForProductWithDevice 在更新已有账号时复用其绑定的设备标识。
+func (c *Client) CreateSessionForProductWithDevice(ctx context.Context, product, boundGUID, boundQimei string) (*Session, error) {
+	var device appstoreDevice
+	appstore := isAppstoreProduct(product)
+	if appstore {
+		resolved, err := c.resolveDevice(ctx, boundGUID, boundQimei, true)
+		if err != nil {
+			return nil, err
+		}
+		device = resolved
+	}
+	oauth, err := oauthURLFor(product, &device)
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +296,7 @@ func (c *Client) CreateSessionForProduct(ctx context.Context, product string) (*
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0")
-	if product == "" || product == "appstore" {
+	if appstore {
 		req.Header.Set("User-Agent", appstoreUserAgent)
 	}
 	resp, err := hc.Do(req)
@@ -225,17 +320,15 @@ func (c *Client) CreateSessionForProduct(ctx context.Context, product string) (*
 	}
 	guid := ""
 	qimei36 := ""
-	if product == "" || product == "appstore" {
-		guid = state
-		if guid == "" {
-			guid, err = randomHex(16)
+	if appstore {
+		guid = device.GUID
+		state = device.GUID
+		qimei36 = device.Qimei36
+		if qimei36 == "" {
+			qimei36, err = randomHex(18)
 			if err != nil {
 				return nil, err
 			}
-		}
-		qimei36, err = randomHex(18)
-		if err != nil {
-			return nil, err
 		}
 	} else {
 		guid, err = randomHex(16)
@@ -482,9 +575,14 @@ func (e *AppstoreCallbackError) Error() string {
 }
 
 func exchangeAppstore(ctx context.Context, sess *Session) (protocol.LoginBufferCredentials, error) {
-	if sess.State == "" {
+	guid := strings.TrimSpace(sess.ClientGUID)
+	if guid == "" {
+		guid = strings.TrimSpace(sess.State)
+	}
+	if guid == "" {
 		return protocol.LoginBufferCredentials{}, &AppstoreCallbackError{Reason: "缺少授权会话状态"}
 	}
+	sess.ClientGUID, sess.State = guid, guid
 	qimei36 := strings.TrimSpace(sess.Qimei36)
 	if qimei36 == "" {
 		var err error
@@ -497,7 +595,7 @@ func exchangeAppstore(ctx context.Context, sess *Session) (protocol.LoginBufferC
 	cb := callbackURL + "?" + url.Values{
 		"login_type": {"WX"},
 		"code":       {sess.AuthorizeCode},
-		"state":      {sess.State},
+		"state":      {guid},
 	}.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cb, nil)
 	if err != nil {
@@ -505,7 +603,7 @@ func exchangeAppstore(ctx context.Context, sess *Session) (protocol.LoginBufferC
 	}
 	req.Header.Set("User-Agent", appstoreUserAgent)
 	req.Header.Set("Referer", appstoreReferer)
-	req.AddCookie(&http.Cookie{Name: "guid", Value: sess.State})
+	req.AddCookie(&http.Cookie{Name: "guid", Value: guid})
 	req.AddCookie(&http.Cookie{Name: "qimei36", Value: qimei36})
 	resp, err := sess.HTTPClient.Do(req)
 	if err != nil {
@@ -517,7 +615,7 @@ func exchangeAppstore(ctx context.Context, sess *Session) (protocol.LoginBufferC
 		redirected := resp.Request != nil && resp.Request.Response != nil
 		reason := "上游返回异常状态"
 		if resp.StatusCode == http.StatusForbidden {
-			reason = "回调请求被拒绝，账号未保存"
+			reason = "回调请求被拒绝（设备标识无效或未登记），账号未保存"
 			if redirected {
 				reason = "回调跳转后的请求被拒绝，账号未保存"
 			}
@@ -528,6 +626,8 @@ func exchangeAppstore(ctx context.Context, sess *Session) (protocol.LoginBufferC
 	if err != nil {
 		return protocol.LoginBufferCredentials{}, &AppstoreCallbackError{Status: resp.StatusCode, Reason: "未收到必要的登录 Cookie"}
 	}
+	creds.DeviceGUID = guid
+	creds.DeviceQimei36 = qimei36
 	return creds, nil
 }
 
@@ -536,6 +636,11 @@ func (c *Client) GetLoginBufferFromCode(ctx context.Context, code, state string)
 }
 
 func (c *Client) GetLoginBufferFromCodeForProduct(ctx context.Context, code, product, state string) (protocol.LoginBufferResult, error) {
+	return c.GetLoginBufferFromCodeForProductDevice(ctx, code, product, state, "", "")
+}
+
+// GetLoginBufferFromCodeForProductDevice 支持在快捷登录/无码换票时复用既有设备标识。
+func (c *Client) GetLoginBufferFromCodeForProductDevice(ctx context.Context, code, product, state, boundGUID, boundQimei string) (protocol.LoginBufferResult, error) {
 	code = strings.TrimSpace(code)
 	if code == "" {
 		return protocol.LoginBufferResult{}, fmt.Errorf("authorize code is empty")
@@ -545,10 +650,18 @@ func (c *Client) GetLoginBufferFromCodeForProduct(ctx context.Context, code, pro
 		return protocol.LoginBufferResult{}, err
 	}
 	qimei36 := ""
-	if product == "" || product == "appstore" {
-		qimei36, err = randomHex(18)
-		if err != nil {
-			return protocol.LoginBufferResult{}, err
+	if isAppstoreProduct(product) {
+		dev, derr := c.resolveDevice(ctx, boundGUID, boundQimei, strings.TrimSpace(boundGUID) == "")
+		if derr != nil {
+			return protocol.LoginBufferResult{}, derr
+		}
+		state = dev.GUID
+		qimei36 = dev.Qimei36
+		if qimei36 == "" {
+			qimei36, err = randomHex(18)
+			if err != nil {
+				return protocol.LoginBufferResult{}, err
+			}
 		}
 	}
 	sess := &Session{
@@ -565,7 +678,7 @@ func (c *Client) GetLoginBufferFromCodeForProduct(ctx context.Context, code, pro
 	result, err := c.GetLoginBuffer(ctx, sess)
 	// Quick login consumes the session on confirm. Only retry a ticket timeout
 	// after the exchange succeeded, never the single-use callback itself.
-	if product == "appstore" && sess.Credentials != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+	if isAppstoreProduct(product) && sess.Credentials != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 		return c.GetLoginBuffer(ctx, sess)
 	}
 	return result, err
