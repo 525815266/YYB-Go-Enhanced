@@ -285,7 +285,7 @@ ql repo 'https://github.com/525815266/YYB-Go-Enhanced.git' '^scripts/' \
   '^scripts/(yyb_compat|yyb_account_guard|yyb-account-guard)' 'main' 'py js'
 ```
 
-面板字段和脚本头部规范见[脚本管理文档](scripts/README.md#一键订阅)。
+面板各字段的填写内容（不要带引号）和脚本头部规范见[脚本管理文档](scripts/README.md#一键订阅)。
 
 需要逐个脚本拉取并指定任务名和定时时，在青龙容器内安装仓库管理工具：
 

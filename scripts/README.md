@@ -95,7 +95,18 @@ ql repo 'https://github.com/525815266/YYB-Go-Enhanced.git' '^scripts/' \
   '^scripts/(yyb_compat|yyb_account_guard|yyb-account-guard)' 'main' 'py js'
 ```
 
-面板里对应填：链接、白名单、黑名单、依赖文件、分支 `main`、文件后缀 `py js`，「自动添加任务」保持开启。
+在面板「订阅管理」里按下面的内容填写，「自动添加任务」保持开启：
+
+```text
+链接      https://github.com/525815266/YYB-Go-Enhanced.git
+分支      main
+白名单    ^scripts/
+黑名单    ^scripts/(test_|inspect_|ldplayer_sdk_control|[a-z_]*_probe\.py|yyb_compat|yyb_account_guard|yyb-account-guard)
+依赖文件  ^scripts/(yyb_compat|yyb_account_guard|yyb-account-guard)
+文件后缀  py js
+```
+
+面板字段里不要带引号。上面命令里的单引号只是 shell 需要，带进面板后筛选匹配不到任何文件，日志只显示“拉取成功”，不会创建任务。
 
 | 规则 | 匹配到的文件 | 处理 |
 | --- | --- | --- |

@@ -44,7 +44,7 @@ ql repo 'https://github.com/525815266/YYB-Go-Enhanced.git' '^scripts/' \
   '^scripts/(yyb_compat|yyb_account_guard|yyb-account-guard)' 'main' 'py js'
 ```
 
-参数顺序：链接、白名单、黑名单、依赖文件、分支、文件后缀，与面板「订阅管理」的字段一一对应。完整说明在 `README.md` 的「一键订阅」一节。
+参数顺序：链接、白名单、黑名单、依赖文件、分支、文件后缀，与面板「订阅管理」的字段一一对应；面板里不带引号。完整说明在 `README.md` 的「一键订阅」一节。
 
 ## 取码与验证
 
