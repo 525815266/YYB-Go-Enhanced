@@ -1,0 +1,9 @@
+# YYB 青龙脚本依赖清单(2026-12-15)
+# 订阅 sub_before 会直接安装以下包;此文件用于文档化与本地环境复现
+httpx[http2]
+httpx-socks
+gmssl
+python-dotenv
+pycryptodome
+requests
+socksio
