@@ -85,6 +85,35 @@ Token 或在线会话明确被拒绝时尝试一次，服务端要求短信/验�
 脚本使用，不能直接替代本脚本的 `chinaUnicomCookie`。若提供实际联通小程序登录请求
 或对应脚本，可继续验证小程序授权能运行哪些活动，不会将小程序 code 冒充 App Token。
 
+## 一键订阅
+
+在青龙「订阅管理」新建订阅，或直接执行：
+
+```bash
+ql repo 'https://github.com/525815266/YYB-Go-Enhanced.git' '^scripts/' \
+  '^scripts/(test_|inspect_|ldplayer_sdk_control|[a-z_]*_probe\.py|yyb_compat|yyb_account_guard|yyb-account-guard)' \
+  '^scripts/(yyb_compat|yyb_account_guard|yyb-account-guard)' 'main' 'py js'
+```
+
+面板里对应填：链接、白名单、黑名单、依赖文件、分支 `main`、文件后缀 `py js`，「自动添加任务」保持开启。
+
+| 规则 | 匹配到的文件 | 处理 |
+| --- | --- | --- |
+| 白名单 `^scripts/` | `scripts/` 下的 `.py` / `.js` | 仓库其他目录、说明和打包脚本不拉取 |
+| 黑名单 | `test_*.py`、`channel_oauth_probe.py`、`inspect_channel_artifacts.py`、`ldplayer_channel_probe.py`、`ldplayer_sdk_control.py` | 不拉取 |
+| 依赖文件 | `yyb_compat.py`、`yyb_account_guard.py`、`yyb-account-guard.js` | 拉取供任务脚本引用，不创建任务 |
+| 其余 193 个 | 任务脚本 | 自动创建任务 |
+
+任务名取脚本头部的 `new Env('中文名')`，定时取头部的 `cron`。现有定时已分散，没有两个任务在同一分钟启动。新建或修改任务脚本时保留这三行：缺少 `new Env` 时 JS 脚本的任务名会变成文件名，缺少 `cron` 时会被安排随机时间。
+
+```python
+# name: 拼多多果园
+# cron: 50 7 * * *
+# new Env('拼多多果园');
+```
+
+新增测试、工具或公共模块时同步更新黑名单和依赖文件。需要逐个脚本控制任务时，用下面的拉取工具。
+
 ## 青龙脚本拉取工具
 
 Issue #66 中出现的 `Tuple[Dict[str, str] ...`、`str) ->` 等任务名，不是脚本原本的名称。
@@ -131,7 +160,7 @@ export YYB_SCRIPT_DIR=/ql/data/scripts/你的仓库目录/scripts
 export YYB_TASK_PREFIX=你的仓库目录/scripts
 ```
 
-不建议对整个仓库开启青龙的“自动添加任务”：部分脚本是公共模块或没有统一适用的执行时间。
+不带上面的黑名单直接订阅整个仓库时，不建议开启青龙的“自动添加任务”：公共模块会被当成任务创建，部分脚本也没有统一适用的执行时间。
 旧任务不会被 Git 拉取动作自动重命名，可对需要的脚本执行一次 `install` 更新，或删除旧任务后重建。
 
 本次同步的 3 个脚本：

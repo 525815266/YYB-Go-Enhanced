@@ -277,7 +277,17 @@ YYB_QINGLONG_REPO=525815266_YYB-Go-Enhanced_main/scripts
 
 ### 脚本拉取与任务创建
 
-在青龙容器内安装仓库管理工具：
+**一键订阅**：在青龙「订阅管理」新建订阅，或直接执行下面的命令。会拉取 `scripts/` 并自动创建任务，任务名是中文、定时按脚本头部错开；公共模块只作为依赖拉取，测试和工具脚本不拉取。
+
+```bash
+ql repo 'https://github.com/525815266/YYB-Go-Enhanced.git' '^scripts/' \
+  '^scripts/(test_|inspect_|ldplayer_sdk_control|[a-z_]*_probe\.py|yyb_compat|yyb_account_guard|yyb-account-guard)' \
+  '^scripts/(yyb_compat|yyb_account_guard|yyb-account-guard)' 'main' 'py js'
+```
+
+面板字段和脚本头部规范见[脚本管理文档](scripts/README.md#一键订阅)。
+
+需要逐个脚本拉取并指定任务名和定时时，在青龙容器内安装仓库管理工具：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/525815266/YYB-Go-Enhanced/main/tools/yyb-scriptctl.sh \

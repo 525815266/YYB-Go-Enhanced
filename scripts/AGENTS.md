@@ -39,12 +39,12 @@ JS 用 `//` 注释，三行相同。规则来自青龙订阅源码 `cli/src/inte
 ## 一键订阅
 
 ```bash
-ql repo 'https://github.com/rgmyyw/YYB-Go-Enhanced.git' '^scripts/' \
+ql repo 'https://github.com/525815266/YYB-Go-Enhanced.git' '^scripts/' \
   '^scripts/(test_|inspect_|ldplayer_sdk_control|[a-z_]*_probe\.py|yyb_compat|yyb_account_guard|yyb-account-guard)' \
   '^scripts/(yyb_compat|yyb_account_guard|yyb-account-guard)' 'main' 'py js'
 ```
 
-参数顺序：链接、白名单、黑名单、依赖、分支、后缀；面板“订阅管理”按同样顺序填。
+参数顺序：链接、白名单、黑名单、依赖文件、分支、文件后缀，与面板「订阅管理」的字段一一对应。完整说明在 `README.md` 的「一键订阅」一节。
 
 ## 取码与验证
 
