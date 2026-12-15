@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # name: 薇诺娜专柜商城
+# cron: 7 18 * * *
+# new Env('薇诺娜专柜商城');
 
 """
 薇诺娜专柜商城小程序签到脚本（YYB Go版）

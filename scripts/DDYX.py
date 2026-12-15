@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # name: 铛铛一下
 # cron: 32 16 * * *
+# new Env('铛铛一下');
 # -*- coding: utf-8 -*-
 
 """

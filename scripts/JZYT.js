@@ -1,5 +1,6 @@
 // name: 橘子樱桃
 // cron: 40 12,0 * * *
+// new Env('橘子樱桃');
 const axios = require("axios");
 const fs = require("fs");
 const path = require("path");

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # name: DT生活
 # cron: 48 15 * * *
+# new Env('DT生活');
 import os
 import random
 import time

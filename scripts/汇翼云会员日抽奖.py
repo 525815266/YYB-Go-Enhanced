@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 # name: 響Livehouse会员日抽奖
 # cron: 10 16 * * 0,1,2,3
+# new Env('響Livehouse会员日抽奖');
 """汇翼云会员日抽奖，适配 YYB Go 和青龙。
 
 YYB_SERVER 每行一个：YYB地址@账号ID或OpenID

@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 # name: 微乐金币活动
 # cron: 20 8 * * *
+# new Env('微乐金币活动');
 
 """微乐小游戏活动金币领取，支持 YYB_SERVER 多账号。
 

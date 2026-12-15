@@ -1,5 +1,6 @@
-// name: sinsin
+// name: sinsin有赞商城签到
 // cron: 0 6,18 * * *
+// new Env('sinsin有赞商城签到');
 const axios = require("axios");
 const fs = require("fs");
 const path = require("path");

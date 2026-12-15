@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 # name: 旧衣客签到
 # cron: 22 9 * * *
+# new Env('旧衣客签到');
 """JYK (旧衣客) check-in script — adapted for YYB-GO.
 
 Flow:

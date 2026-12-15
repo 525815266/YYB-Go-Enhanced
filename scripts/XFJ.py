@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # name: 小福家
 # cron: 30 7 * * *
+# new Env('小福家');
 # -*- coding: utf-8 -*-
 
 """

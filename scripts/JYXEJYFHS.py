@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # name: 旧衣小二旧衣服回收
 # cron: 48 12 * * *
+# new Env('旧衣小二旧衣服回收');
 # -*- coding: utf-8 -*-
  
 """

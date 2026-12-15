@@ -1,6 +1,8 @@
 ﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # name: 叮咚买菜
+# cron: 35 17 * * *
+# new Env('叮咚买菜');
 
 """
 叮咚买菜动态 code 版

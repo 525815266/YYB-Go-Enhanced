@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # name: ole超市
 # cron: 16 6,18 * * *
+# new Env('ole超市');
 import requests
 import json
 import os

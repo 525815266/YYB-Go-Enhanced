@@ -1,6 +1,8 @@
 ﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # name: 小牛电动
+# cron: 32 19 * * *
+# new Env('小牛电动');
 
 """
 小牛电动小程序动态 code 版

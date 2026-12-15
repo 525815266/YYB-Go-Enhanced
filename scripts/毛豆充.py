@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 # name: 毛豆充
 # cron: 12 8 * * *
+# new Env('毛豆充');
 
 """毛豆充福利任务 YYB 版。
 

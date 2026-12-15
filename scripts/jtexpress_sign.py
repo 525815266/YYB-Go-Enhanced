@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 # name: 极兔速递签到
 # cron: 35 8 * * *
+# new Env('极兔速递签到');
 
 """极兔速递微信小程序签到，支持 YYB_SERVER 多账号。
 

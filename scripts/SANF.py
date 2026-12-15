@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # name: 三福
 # cron: 0 9 * * *
+# new Env('三福');
 import os
 import time
 import random

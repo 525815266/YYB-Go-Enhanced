@@ -1,6 +1,8 @@
 ﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # name: qq音乐
+# cron: 19 6 * * *
+# new Env('qq音乐');
 
 """
 QQ音乐签到 code 版

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# name: findstars_web_points
+# name: 寻星电玩网页积分
+# cron: 13 9 * * *
+# new Env('寻星电玩网页积分');
 """寻星电玩网页积分任务。
 
 网页授权完成后，网站会给浏览器一个 FS-Token。支持导入本人授权的 HAR：

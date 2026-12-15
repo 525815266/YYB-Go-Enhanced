@@ -1,5 +1,6 @@
 // name: 龙湖天街
 // cron: 40 11,23 * * *
+// new Env('龙湖天街');
 const axios = require("axios");
 const crypto = require("crypto");
 const fs = require("fs");

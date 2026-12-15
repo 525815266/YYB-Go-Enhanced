@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 # name: YYB账号状态检查
 # cron: 17 */12 * * *
+# new Env('YYB账号状态检查');
 
 """维护 YYB 账号公共缓存。
 

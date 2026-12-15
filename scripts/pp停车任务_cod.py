@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # name: pp停车任务
+# cron: 43 15 * * *
+# new Env('pp停车任务');
 
 """
 PP停车动态 code 版

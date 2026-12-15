@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# name: asdcb_auto_sign
+# name: 阿水大杯茶签到
+# cron: 35 16 * * *
+# new Env('阿水大杯茶签到');
 """
 阿水大杯茶签到。
 

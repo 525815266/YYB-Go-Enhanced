@@ -1,5 +1,6 @@
 // name: 电玩
 // cron: 40 15,3 * * *
+// new Env('电玩');
 const axios = require("axios");
 const fs = require("fs");
 const path = require("path");

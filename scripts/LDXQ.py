@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # name: 绿动新球
 # cron: 0 12 * * *
+# new Env('绿动新球');
 # -*- coding: utf-8 -*-
  
 """

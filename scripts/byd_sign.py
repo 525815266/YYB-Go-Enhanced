@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # name: 比亚迪海洋签到
+# cron: 38 13 * * *
+# new Env('比亚迪海洋签到');
 
 """
 比亚迪海洋小程序签到脚本（code 版）

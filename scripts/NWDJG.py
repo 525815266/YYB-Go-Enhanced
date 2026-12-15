@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # name: 浓五的酒馆
 # cron: 8 10 * * *
+# new Env('浓五的酒馆');
 # -*- coding: utf-8 -*-
 
 """

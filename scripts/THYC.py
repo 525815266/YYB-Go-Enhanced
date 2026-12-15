@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # name: 途虎养车
 # cron: 24 8 * * *
+# new Env('途虎养车');
 # -*- coding: utf-8 -*-
 
 """

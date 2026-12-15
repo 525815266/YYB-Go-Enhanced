@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# name: mlgogo_sign
+# name: 马历积分签到
+# cron: 19 17 * * *
+# new Env('马历积分签到');
 """马历/马历赛事小程序每日积分签到，支持 YYB Go 多账号。
 
 青龙变量：

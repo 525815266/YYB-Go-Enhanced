@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 # name: 联通任务
 # cron: 12 7,20 * * *
+# new Env('联通任务');
 """
 中国联通 Python 版 v1.1.1-login
 

@@ -1,5 +1,6 @@
 // name: 慕斯
 // cron: 48 10 * * *
+// new Env('慕斯');
 const axios = require("axios");
 const { filterAccounts, markFromError, setStatus, refOf } = require("./yyb-account-guard");
 /* __YYB_SERVER_DOLLAR_SHIM__ */

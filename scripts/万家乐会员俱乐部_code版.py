@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # name: 万家乐会员俱乐部
+# cron: 26 21 * * *
+# new Env('万家乐会员俱乐部');
 
 # ========== 企业微信推送配置（可选） ==========
 QYWX_TOKEN = __import__("os").getenv("QYWX_TOKEN", "")  # 企业微信机器人 Webhook key（机器人地址 ?key= 后面的值，留空不推送）

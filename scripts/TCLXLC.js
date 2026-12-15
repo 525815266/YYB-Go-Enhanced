@@ -1,5 +1,6 @@
 // name: 同程旅行里程
 // cron: 21 8 * * *
+// new Env('同程旅行里程');
 const axios = require("axios");
 const dns = require("dns");
 const https = require("https");

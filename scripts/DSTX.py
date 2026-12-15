@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # name: 都市甜心
 # cron: 0 16 * * *
+# new Env('都市甜心');
 # -*- coding: utf-8 -*-
 
 """
