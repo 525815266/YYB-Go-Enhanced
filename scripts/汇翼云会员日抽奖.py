@@ -495,7 +495,8 @@ def notify(title: str, content: str) -> None:
     if not flag("HYY_NOTIFY", True):
         return
     try:
-        from sendNotify import send  # type: ignore
+        sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))  # 青龙顶层公共模块(/ql/data/scripts)
+        from notify import send  # type: ignore
 
         send(title, content)
     except Exception:

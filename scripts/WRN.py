@@ -35,9 +35,7 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 import requests
 from yyb_account_guard import filter_accounts, mark_from_error, mark_ready
 
-sys_path = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if sys_path not in os.path.abspath(sys.path):
-    pass
+sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))  # 青龙顶层公共模块(/ql/data/scripts)
 try:
     import notify
 except ImportError:

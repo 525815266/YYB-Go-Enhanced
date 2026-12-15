@@ -7307,6 +7307,7 @@ def do_notify(users):
     if notify_content:
         content = "\n".join(notify_content)
         try:
+            sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))  # 青龙顶层公共模块(/ql/data/scripts)
             from notify import send
             send(f"中国联通 {SCRIPT_VERSION}", content)
             print(f"推送成功 (内容长度: {len(content)})")

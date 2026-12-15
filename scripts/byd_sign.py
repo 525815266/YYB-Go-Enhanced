@@ -29,10 +29,13 @@ import uuid as uuid_mod
 from datetime import datetime
 from typing import Any, Dict, List, Tuple
 
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))  # 青龙顶层公共模块(/ql/data/scripts)
 
 import requests
-import notify
+try:
+    import notify
+except ImportError:
+    notify = None
 
 from yyb_account_guard import filter_accounts, mark_from_error, mark_ready
 
@@ -407,7 +410,7 @@ def main() -> None:
     print(f"║ 结束时间: {now_text():<36}║")
     print("╚" + "═" * 50 + "╝")
 
-    notify.send(APP_NAME, build_notify(results))
+    notify and notify.send(APP_NAME, build_notify(results))
 
 
 if __name__ == "__main__":

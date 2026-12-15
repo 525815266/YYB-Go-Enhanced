@@ -420,6 +420,8 @@ def run_account(account: Account) -> dict[str, Any]:
 
 def notify(title: str, content: str) -> None:
     try:
+        import sys
+        sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))  # 青龙顶层公共模块(/ql/data/scripts)
         import notify  # type: ignore
         notify.send(title, content)
     except Exception:
