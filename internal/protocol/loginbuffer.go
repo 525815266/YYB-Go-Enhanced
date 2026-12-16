@@ -84,7 +84,7 @@ type LoginBufferCredentials struct {
 	Nickname               string                `json:"nickname"`
 	ExpiresAt              int64                 `json:"expires_at"`
 	ExpiresIn              int64                 `json:"expires_in"`
-	ExpirySource string `json:"expiry_source,omitempty"`
+	ExpirySource           string                `json:"expiry_source,omitempty"`
 	// DeviceGUID / DeviceQimei36 为应用宝渠道持久化绑定的账号独立设备标识。
 	DeviceGUID    string `json:"device_guid,omitempty"`
 	DeviceQimei36 string `json:"device_qimei36,omitempty"`
@@ -381,15 +381,21 @@ func (c *LoginBufferClient) CheckLogin(ctx context.Context, creds LoginBufferCre
 	return c.requestCredentials(ctx, creds, checkLoginURL, "pc_yyb", "")
 }
 
-// refreshGameAssist renews GameAssist credentials on the syzs endpoints. A -109
-// is a wrapper around the WeChat answer, exactly as on the pc_yyb route, so the
-// syzs check-login is asked for the underlying rejection before giving up.
+// refreshGameAssist renews GameAssist credentials on the syzs endpoints.
+// check-login only verifies token validity without extending the lifetime, so
+// responses that do not rotate tokens must keep the original expiry schedule.
 func (c *LoginBufferClient) refreshGameAssist(ctx context.Context, creds LoginBufferCredentials) (LoginBufferCredentials, error) {
 	refreshed, err := c.requestCredentials(ctx, creds, syzsRefreshURL, syzsBusinessID, syzsAccessKey)
 	var rejected *RefreshRejectedError
 	if errors.As(err, &rejected) && rejected.Code == -109 && ctx.Err() == nil {
 		checked, checkErr := c.CheckLogin(ctx, creds)
 		if checkErr == nil {
+			if checked.AccessToken == creds.AccessToken && checked.RefreshToken == creds.RefreshToken {
+				// No rotation: keep the schedule the last real refresh set.
+				checked.ExpiresAt = creds.ExpiresAt
+				checked.ExpiresIn = creds.ExpiresIn
+				checked.ExpirySource = creds.ExpirySource
+			}
 			return checked, nil
 		}
 		return LoginBufferCredentials{}, fmt.Errorf("%w; check login: %w", err, checkErr)

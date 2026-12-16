@@ -13,6 +13,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"log"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -275,12 +276,22 @@ func (c *Client) CreateSessionForProduct(ctx context.Context, product string) (*
 func (c *Client) CreateSessionForProductWithDevice(ctx context.Context, product, boundGUID, boundQimei string) (*Session, error) {
 	var device appstoreDevice
 	appstore := isAppstoreProduct(product)
-	if appstore {
-		resolved, err := c.resolveDevice(ctx, boundGUID, boundQimei, true)
-		if err != nil {
-			return nil, err
+	gameassistProduct := product == "gameassist"
+	if appstore || gameassistProduct {
+		if appstore {
+			resolved, err := c.resolveDevice(ctx, boundGUID, boundQimei, true)
+			if err != nil {
+				return nil, err
+			}
+			device = resolved
+			log.Printf("yyb-scan: product=appstore guid=%s qimei36=%s 设备已登记", shortGUID(device.GUID), shortID(device.Qimei36))
+		} else {
+			resolved, err := resolveGameAssistDevice(ctx, boundGUID, boundQimei, c.dialOptions(), true, c.offlineMint)
+			if err != nil {
+				return nil, err
+			}
+			device = resolved
 		}
-		device = resolved
 	}
 	oauth, err := oauthURLFor(product, &device)
 	if err != nil {
@@ -298,6 +309,9 @@ func (c *Client) CreateSessionForProductWithDevice(ctx context.Context, product,
 	req.Header.Set("User-Agent", "Mozilla/5.0")
 	if appstore {
 		req.Header.Set("User-Agent", appstoreUserAgent)
+	}
+	if gameassistProduct {
+		req.Header.Set("User-Agent", gameassist.CefViewUserAgent)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
@@ -325,11 +339,12 @@ func (c *Client) CreateSessionForProductWithDevice(ctx context.Context, product,
 		state = device.GUID
 		qimei36 = device.Qimei36
 		if qimei36 == "" {
-			qimei36, err = randomHex(18)
-			if err != nil {
-				return nil, err
-			}
+			// 补齐与订阅通道一致的设备 qimei36。
+			qimei36 = realAppstoreQimei36()
 		}
+	} else if gameassistProduct {
+		guid = device.GUID
+		qimei36 = device.Qimei36
 	} else {
 		guid, err = randomHex(16)
 		if err != nil {
@@ -520,16 +535,22 @@ func (c *Client) GetLoginBuffer(ctx context.Context, sess *Session) (protocol.Lo
 	}
 	if sess.Product == "gameassist" {
 		if sess.Credentials == nil {
-			ga, err := gameassist.ExchangeCode(ctx, sess.HTTPClient, sess.AuthorizeCode, sess.State)
+			ga, err := gameassist.ExchangeCodeWithDevice(ctx, sess.HTTPClient, sess.AuthorizeCode, sess.State, sess.ClientGUID, sess.Qimei36)
 			if err != nil {
+				// OAuth codes are single-use: cache the exchange failure and
+				// drop the code so retries never replay it at the gateway.
+				sess.AuthorizeCode = ""
+				sess.authError = err
 				return protocol.LoginBufferResult{}, err
 			}
+			sess.AuthorizeCode = ""
 			// The provider routes later refresh/check-login to syzslogin.
 			sess.Credentials = &protocol.LoginBufferCredentials{
 				Provider: "gameassist", OpenID: ga.OpenID, AccessToken: ga.AccessToken, RefreshToken: ga.RefreshToken,
 				LoginType: defaultString(ga.LoginType, "WX"), Nickname: ga.Nickname,
 				ExpiresAt: ga.ExpiresAt, ExpiresIn: ga.ExpiresIn, RefreshTokenObservedAt: time.Now().Unix(),
 				ExpirySource: ga.ExpirySource,
+				DeviceGUID:   sess.ClientGUID, DeviceQimei36: sess.Qimei36,
 			}
 		}
 		buffer, err := c.loginBuffers.FetchLoginBuffer(ctx, *sess.Credentials)
@@ -585,11 +606,8 @@ func exchangeAppstore(ctx context.Context, sess *Session) (protocol.LoginBufferC
 	sess.ClientGUID, sess.State = guid, guid
 	qimei36 := strings.TrimSpace(sess.Qimei36)
 	if qimei36 == "" {
-		var err error
-		qimei36, err = randomHex(18)
-		if err != nil {
-			return protocol.LoginBufferCredentials{}, &AppstoreCallbackError{Reason: "无法生成设备标识"}
-		}
+		// 补齐与订阅通道一致的设备 qimei36。
+		qimei36 = realAppstoreQimei36()
 		sess.Qimei36 = qimei36
 	}
 	cb := callbackURL + "?" + url.Values{
@@ -609,9 +627,11 @@ func exchangeAppstore(ctx context.Context, sess *Session) (protocol.LoginBufferC
 	if err != nil {
 		return protocol.LoginBufferCredentials{}, &AppstoreCallbackError{Reason: "网络请求中断，授权结果未知"}
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	log.Printf("yyb-callback: guid=%s qimei36=%s 回调响应 HTTP %d", shortGUID(guid), shortID(qimei36), resp.StatusCode)
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
 	_ = resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		log.Printf("yyb-callback: guid=%s 失败响应体: %s", shortGUID(guid), strings.TrimSpace(string(body)))
 		redirected := resp.Request != nil && resp.Request.Response != nil
 		reason := "上游返回异常状态"
 		if resp.StatusCode == http.StatusForbidden {
@@ -650,23 +670,29 @@ func (c *Client) GetLoginBufferFromCodeForProductDevice(ctx context.Context, cod
 		return protocol.LoginBufferResult{}, err
 	}
 	qimei36 := ""
+	clientGUID := state
 	if isAppstoreProduct(product) {
 		dev, derr := c.resolveDevice(ctx, boundGUID, boundQimei, strings.TrimSpace(boundGUID) == "")
 		if derr != nil {
 			return protocol.LoginBufferResult{}, derr
 		}
 		state = dev.GUID
+		clientGUID = dev.GUID
 		qimei36 = dev.Qimei36
 		if qimei36 == "" {
-			qimei36, err = randomHex(18)
-			if err != nil {
-				return protocol.LoginBufferResult{}, err
-			}
+			qimei36 = realAppstoreQimei36()
 		}
+	} else if product == "gameassist" {
+		dev, derr := resolveGameAssistDevice(ctx, boundGUID, boundQimei, c.dialOptions(), strings.TrimSpace(boundGUID) == "", c.offlineMint)
+		if derr != nil {
+			return protocol.LoginBufferResult{}, derr
+		}
+		clientGUID = dev.GUID
+		qimei36 = dev.Qimei36
 	}
 	sess := &Session{
 		Product:       product,
-		ClientGUID:    state,
+		ClientGUID:    clientGUID,
 		Qimei36:       qimei36,
 		State:         state,
 		HTTPClient:    &http.Client{Timeout: c.timeout, Jar: jar, Transport: c.transport},

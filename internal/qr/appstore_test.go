@@ -195,8 +195,12 @@ func TestAppstoreCallbackSendsClientIdentityHeadersAndCookies(t *testing.T) {
 			switch r.URL.Path {
 			case "/pc_yyb/pcyyb_oauth":
 				qimei := assertCallbackIdentityHeaders(t, r, state)
-				if seenGUIDs[state] || seenQimeis[qimei] {
-					t.Fatalf("expected distinct dynamic identity per session: guid=%s qimei=%s", state, qimei)
+				// guid 每会话独立，qimei36 要求非空。
+				if seenGUIDs[state] {
+					t.Fatalf("expected distinct guid per session: guid=%s", state)
+				}
+				if qimei == "" {
+					t.Fatalf("expected non-empty qimei36 cookie")
 				}
 				seenGUIDs[state] = true
 				seenQimeis[qimei] = true

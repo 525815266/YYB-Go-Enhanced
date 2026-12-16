@@ -179,6 +179,53 @@ func TestCheckLoginGameAssistUsesSyzsRoute(t *testing.T) {
 	}
 }
 
+// Check-login probes returning unchanged tokens must preserve the existing
+// expiry schedule so keepalive continues retrying refresh before expiration.
+func TestRefreshCredentialsGameAssistCheckLoginDoesNotMoveExpiry(t *testing.T) {
+	gw := &syzsGateway{t: t, reply: map[string]string{
+		syzsRefreshURL:    `{"code":-109,"msg":"RefreshToken upstream request failed, login type WX","userInfo":null,"extInfo":null}`,
+		syzsCheckLoginURL: `{"code":0,"msg":"","userInfo":{"openId":"o-ga","accessToken":"1_ga","refreshToken":"1_gar","loginType":"WX","expiresIn":"7200"},"extInfo":null}`,
+	}}
+	client := NewLoginBufferClientWithHTTPClient(&http.Client{Transport: gw}, time.Second)
+	creds := gameAssistCreds()
+	creds.ExpiresAt = time.Now().Unix() + 240
+	creds.ExpiresIn = 7200
+	creds.ExpirySource = "upstream"
+	checked, err := client.RefreshCredentials(context.Background(), creds)
+	if err != nil {
+		t.Fatalf("check-login confirmation failed: %v", err)
+	}
+	if len(gw.calls) != 2 || gw.calls[0] != syzsRefreshURL || gw.calls[1] != syzsCheckLoginURL {
+		t.Fatalf("expected refresh then check-login, calls = %v", gw.calls)
+	}
+	if checked.ExpiresAt != creds.ExpiresAt || checked.ExpiresIn != creds.ExpiresIn || checked.ExpirySource != creds.ExpirySource {
+		t.Fatalf("check-login moved the schedule: got %+v, want expiry %d", checked, creds.ExpiresAt)
+	}
+	if checked.AccessToken != creds.AccessToken || checked.RefreshToken != creds.RefreshToken {
+		t.Fatalf("tokens changed unexpectedly: %+v", checked)
+	}
+}
+
+// A check-login that really rotated the token is a renewal and takes the
+// lifetime returned with it.
+func TestRefreshCredentialsGameAssistCheckLoginRotationCountsAsRenewal(t *testing.T) {
+	gw := &syzsGateway{t: t, reply: map[string]string{
+		syzsRefreshURL:    `{"code":-109,"msg":"RC_PARAMS_INVALID","userInfo":null,"extInfo":null}`,
+		syzsCheckLoginURL: `{"code":0,"msg":"","userInfo":{"openId":"o-ga","accessToken":"1_checked","refreshToken":"1_gar","expiresIn":7200},"extInfo":null}`,
+	}}
+	client := NewLoginBufferClientWithHTTPClient(&http.Client{Transport: gw}, time.Second)
+	creds := gameAssistCreds()
+	creds.ExpiresAt = time.Now().Unix() + 240
+	before := time.Now().Unix()
+	checked, err := client.RefreshCredentials(context.Background(), creds)
+	if err != nil || checked.AccessToken != "1_checked" {
+		t.Fatalf("check-login rotation = %+v, %v", checked, err)
+	}
+	if checked.ExpiresAt < before+7200 || checked.ExpiresAt > time.Now().Unix()+7200 {
+		t.Fatalf("rotated expiry %d is not now + 7200", checked.ExpiresAt)
+	}
+}
+
 func TestRefreshCredentialsAppStoreStaysOnPcYYB(t *testing.T) {
 	client := NewLoginBufferClientWithHTTPClient(&http.Client{Transport: loginBufferRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.URL.String() != mainRefreshURL || req.Header.Get("Ual-Access-Businessid") != "pc_yyb" {

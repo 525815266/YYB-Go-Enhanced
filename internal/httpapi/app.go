@@ -172,6 +172,8 @@ type App struct {
 	keepAliveDone     chan struct{}
 	accountLinkCancel context.CancelFunc
 	accountLinkDone   chan struct{}
+	deviceSubCancel   context.CancelFunc
+	deviceSubDone     chan struct{}
 }
 
 var swaggerDocsHandler = httpSwagger.Handler(
@@ -318,6 +320,23 @@ func NewApp(cfg Config) (*App, error) {
 			}
 		}
 	}
+	_, _, pingInterval, pingTimeout := qr.SubscriptionSummary()
+	pingChanged := false
+	if raw := strings.TrimSpace(loadSetting(appstorePingIntervalSettingKey, "")); raw != "" {
+		if parsed, convErr := strconv.ParseInt(raw, 10, 64); convErr == nil && parsed > 0 {
+			pingInterval = time.Duration(parsed) * time.Second
+			pingChanged = true
+		}
+	}
+	if raw := strings.TrimSpace(loadSetting(appstorePingTimeoutSettingKey, "")); raw != "" {
+		if parsed, convErr := strconv.ParseInt(raw, 10, 64); convErr == nil && parsed > 0 {
+			pingTimeout = time.Duration(parsed) * time.Second
+			pingChanged = true
+		}
+	}
+	if pingChanged {
+		qr.ConfigureAppstoreSubscription(pingInterval, pingTimeout)
+	}
 	app := &App{
 		updates:            newUpdateChecker(cfg.UpdateProxy, cfg.UpdateVersionURL),
 		cfg:                cfg,
@@ -399,6 +418,12 @@ func (a *App) Close() error {
 	if a.accountLinkCancel != nil {
 		a.stopAccountLinkCleanup()
 	}
+	if a.deviceSubCancel != nil {
+		a.deviceSubCancel()
+		<-a.deviceSubDone
+		a.deviceSubCancel = nil
+	}
+	qr.StopAllDeviceSubscriptions()
 	// Offline notices are bounded by offlineNotifyTimeout and may still read
 	// the account's push setting; finish them before closing the database.
 	a.notifier.wait()
@@ -454,6 +479,8 @@ func (a *App) Handler() http.Handler {
 	protocolRoutes.Any("/wx/code", gin.WrapF(a.handleWXCodeAlias))
 	protocolRoutes.Any("/wx/h5code", gin.WrapF(a.handleH5Code))
 	protocolRoutes.Any("/wxapp/getH5Code", gin.WrapF(a.handleH5CodeAlias))
+	protocolRoutes.Any("/wxapp/OAuthAuthorize", gin.WrapF(a.handleWxappOAuthAuthorize))
+	protocolRoutes.Any("/wxapp/accounts", gin.WrapF(a.handleWxappAccounts))
 	protocolRoutes.Any("/wx/getuserinfo", gin.WrapF(a.handleWXGetUserInfo))
 	protocolRoutes.Any("/wx/encryptkey", gin.WrapF(a.handleWXEncryptKey))
 	protocolRoutes.Any("/wx/getlatestuserkey", gin.WrapF(a.handleWXLatestUserKey))
@@ -859,7 +886,7 @@ func (a *App) handleAccountsRoot(w http.ResponseWriter, r *http.Request) {
 		}
 		out := make([]store.AccountPublic, 0, len(accounts))
 		for _, acc := range accounts {
-			out = append(out, acc.Public())
+			out = append(out, a.enrichAccountPublic(acc))
 		}
 		writeJSON(w, http.StatusOK, out)
 	case http.MethodDelete:
@@ -872,9 +899,14 @@ func (a *App) handleAccountsRoot(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadGateway, "青龙关联数据清理失败，本地账号未删除："+err.Error())
 			return
 		}
+		deletedProduct := acc.ScanProduct()
+		deletedGUID, _ := acc.Credentials["device_guid"].(string)
 		if err := a.deleteAccountWithOwner(r.Context(), acc.ID); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
+		}
+		if deletedGUID != "" {
+			a.releaseUnusedDeviceSubscription(r.Context(), deletedProduct, deletedGUID)
 		}
 		a.invalidateProxyLease(acc.ID)
 		a.clearKeepAliveRetry(acc.ID)
@@ -1466,9 +1498,132 @@ func (a *App) resyncAll(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		out = append(out, updated.Public())
+		out = append(out, a.enrichAccountPublic(updated))
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (a *App) enrichAccountPublic(acc *store.WechatAccount) store.AccountPublic {
+	pub := acc.Public()
+	if acc == nil || pub.Status != nil && *pub.Status == "expired" {
+		return pub
+	}
+	if pub.ScanProduct != "appstore" && pub.ScanProduct != "gameassist" {
+		return pub
+	}
+	guid := ""
+	if acc.Credentials != nil {
+		guid, _ = acc.Credentials["device_guid"].(string)
+	}
+	st := qr.LookupDeviceSubscription(pub.ScanProduct, guid)
+	if st != nil {
+		pub.Heartbeat = &store.AccountHeartbeat{
+			Connected:       st.Connected,
+			IntervalSeconds: st.IntervalSeconds,
+			LastPingAt:      st.LastPingAt,
+			NextPingAt:      st.NextPingAt,
+		}
+	}
+	return pub
+}
+
+// releaseUnusedDeviceSubscription 仅在没有任何未失效账号继续绑定相同 device_guid 时停止对应订阅。
+func (a *App) releaseUnusedDeviceSubscription(ctx context.Context, product, guid string) {
+	guid = strings.TrimSpace(guid)
+	if guid == "" || a.db == nil {
+		return
+	}
+	if product == "" {
+		product = "appstore"
+	}
+	if product != "appstore" && product != "gameassist" {
+		return
+	}
+	accounts, err := a.db.ListAccounts(ctx)
+	if err != nil {
+		return
+	}
+	for _, acc := range accounts {
+		if acc == nil || accountStatus(acc) == "expired" || acc.Credentials == nil {
+			continue
+		}
+		if acc.ScanProduct() != product {
+			continue
+		}
+		if other, _ := acc.Credentials["device_guid"].(string); strings.EqualFold(strings.TrimSpace(other), guid) {
+			return
+		}
+	}
+	qr.StopDeviceSubscription(product, guid)
+}
+
+// StartDeviceSubscriptions 在后台为已有未过期且已绑定设备 guid 的账号恢复订阅心跳。
+func (a *App) StartDeviceSubscriptions() {
+	if a.db == nil {
+		return
+	}
+	a.mu.Lock()
+	if a.deviceSubCancel != nil {
+		a.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	a.deviceSubCancel = cancel
+	a.deviceSubDone = done
+	a.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		accounts, err := a.db.ListAccounts(ctx)
+		if err != nil || ctx.Err() != nil {
+			return
+		}
+		sem := make(chan struct{}, 4)
+		var wg sync.WaitGroup
+	accountsLoop:
+		for _, acc := range accounts {
+			if ctx.Err() != nil {
+				break accountsLoop
+			}
+			if acc == nil || accountStatus(acc) == "expired" || acc.Credentials == nil {
+				continue
+			}
+			product := acc.ScanProduct()
+			if product != "appstore" && product != "gameassist" {
+				continue
+			}
+			guid, _ := acc.Credentials["device_guid"].(string)
+			guid = strings.TrimSpace(guid)
+			if guid == "" {
+				continue
+			}
+			qimei, _ := acc.Credentials["device_qimei36"].(string)
+			if product == "appstore" {
+				// 应用宝启动恢复统一使用当前配置的设备 qimei36。
+				qimei = qr.RealAppstoreQimei36()
+			}
+			if setting, serr := a.db.AccountProxySettingOrDefault(ctx, acc.ID); serr == nil && setting.Mode == "api" {
+				continue
+			}
+			proxyValue, fallbackDirect, perr := a.resolveWXAppProxy(ctx, acc.ID)
+			if perr != nil {
+				continue
+			}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				break accountsLoop
+			}
+			wg.Add(1)
+			go func(product, guid, qimei, proxyValue string, fallbackDirect bool) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				_ = qr.EnsureAccountDeviceSubscription(ctx, product, guid, qimei, proxyValue, fallbackDirect)
+			}(product, guid, qimei, proxyValue, fallbackDirect)
+		}
+		wg.Wait()
+	}()
 }
 
 func (a *App) serveAvatar(w http.ResponseWriter, r *http.Request, acc *store.WechatAccount) {
@@ -1981,23 +2136,36 @@ func (a *App) getQRSession(id string) *qrLoginSession {
 func (a *App) dropQRSession(id string) {
 	a.mu.Lock()
 	login := a.qrSessions[id]
+	var unusedProduct, unusedGUID string
 	if login != nil {
 		login.mu.Lock()
 		login.cancelled = true
+		if login.Session != nil && login.Session.Credentials == nil && login.Session.ClientGUID != "" {
+			unusedProduct = login.Session.Product
+			unusedGUID = login.Session.ClientGUID
+		}
 		login.mu.Unlock()
 	}
 	delete(a.qrSessions, id)
 	a.mu.Unlock()
 	_ = os.Remove(a.resources.qrPath(id))
+	if unusedGUID != "" {
+		a.releaseUnusedDeviceSubscription(context.Background(), unusedProduct, unusedGUID)
+	}
 }
 
 func (a *App) pruneQR() {
 	a.mu.Lock()
 	var drop []string
+	type unusedSub struct{ product, guid string }
+	var release []unusedSub
 	for sid, sess := range a.qrSessions {
 		if sess.Session.Age() > a.cfg.QRSessionTTL {
 			sess.mu.Lock()
 			sess.cancelled = true
+			if sess.Session != nil && sess.Session.Credentials == nil && sess.Session.ClientGUID != "" {
+				release = append(release, unusedSub{product: sess.Session.Product, guid: sess.Session.ClientGUID})
+			}
 			sess.mu.Unlock()
 			drop = append(drop, sid)
 		}
@@ -2008,6 +2176,9 @@ func (a *App) pruneQR() {
 	a.mu.Unlock()
 	for _, sid := range drop {
 		_ = os.Remove(a.resources.qrPath(sid))
+	}
+	for _, item := range release {
+		a.releaseUnusedDeviceSubscription(context.Background(), item.product, item.guid)
 	}
 }
 

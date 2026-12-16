@@ -62,6 +62,29 @@ func TestBackgroundRefreshDoesNotFetchLoginBuffer(t *testing.T) {
 	}
 }
 
+// A syzs check-login confirmation returns the same tokens and keeps the old
+// schedule; it must not be reported as a renewal while keepalive retries the
+// failed refresh before the access token lapses.
+func TestCheckLoginConfirmationIsNotReportedAsRenewal(t *testing.T) {
+	app := newKeepAliveTestApp(t)
+	defer app.Close()
+	ctx := context.Background()
+	expiresAt := time.Now().Add(4 * time.Minute)
+	acc := insertKeepAliveTestAccount(t, app, "confirm-only", expiresAt)
+	app.refreshCredentials = func(_ context.Context, creds protocol.LoginBufferCredentials) (protocol.LoginBufferCredentials, error) {
+		// check-login confirmed the token; no rotation and no new schedule.
+		return creds, nil
+	}
+	status, renewed, err := app.refreshAccount(ctx, acc, false)
+	if err != nil || status != "alive" || renewed {
+		t.Fatalf("confirmation-only refresh: status=%s renewed=%t err=%v", status, renewed, err)
+	}
+	updated, err := app.db.GetAccount(ctx, acc.ID)
+	if err != nil || protocol.CredentialsFromMap(updated.Credentials).ExpiresAt != expiresAt.Unix() {
+		t.Fatalf("schedule moved on confirmation-only refresh: %v", err)
+	}
+}
+
 func TestRefreshRetryFitsInsideExpiryWindow(t *testing.T) {
 	now := time.Now()
 	for _, remaining := range []time.Duration{time.Hour, 4 * time.Minute, time.Minute} {
