@@ -5,8 +5,38 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/http"
+	"strconv"
 	"time"
+
+	"yyb_go/internal/store"
 )
+
+func (a *App) resolveAccountForDelete(w http.ResponseWriter, r *http.Request) (*store.WechatAccount, bool) {
+	ids, explicitID := r.URL.Query()["account_id"]
+	if !explicitID {
+		return a.resolveAccountFromQuery(w, r)
+	}
+	if len(ids) != 1 || r.URL.Query().Has("ref") {
+		writeError(w, http.StatusBadRequest, "请仅指定一个账号 ID")
+		return nil, false
+	}
+	id, err := strconv.ParseInt(ids[0], 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "账号 ID 无效")
+		return nil, false
+	}
+	acc, err := a.db.GetAccount(r.Context(), id)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !a.accountVisible(r, id) {
+		writeError(w, http.StatusNotFound, "账号不存在")
+		return nil, false
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取账号失败")
+		return nil, false
+	}
+	return acc, true
+}
 
 // Keep ownership from surviving a deleted account and claiming a reused ID.
 func (a *App) deleteAccountWithOwner(ctx context.Context, id int64) error {

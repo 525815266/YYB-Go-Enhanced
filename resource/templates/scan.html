@@ -254,7 +254,16 @@
 	function formProxyPayload(){ const mode=$('scanProxyMode').value,profileMode=mode==="profile",province=$('scanProvince'),city=$('scanCity').value; return {mode:profileMode?"api":mode,proxy_type:$('scanProxyType').value,static_proxy:$('scanStaticProxy').value.trim(),api_url:$('scanProxyAPI').value.trim(),provider_profile_id:profileMode&&$('scanProxyProfile').value?Number($('scanProxyProfile').value):null,region_code:profileMode?(city||province.value):"",region_province:profileMode&&province.value!=="all"?province.options[province.selectedIndex]?.text||"":"",region_city:profileMode&&city?$('scanCity').options[$('scanCity').selectedIndex]?.text||"":"",refresh_ahead_minutes:5,scan_only:mode!=="direct"&&$('scanOnly').checked}; }
 	function proxyPayload(product){ return {...appliedProxy,product:product||$('scanProduct').value}; }
 	function proxyChoiceLabel(){const mode=$('scanProxyMode').value;if(mode==="direct")return "直连";if(mode==="static")return "静态代理";if(mode==="api")return "自定义动态 API";const profile=$('scanProxyProfile').options[$('scanProxyProfile').selectedIndex]?.text||"供应商配置",region=$('scanCity').value?$('scanCity').options[$('scanCity').selectedIndex]?.text:$('scanProvince').options[$('scanProvince').selectedIndex]?.text||"全国";return `${profile} · ${region}`;}
-	function showProxyChoice(){ $('scanOnlyGroup').hidden=$('scanProxyMode').value==='direct'; const scanOnly=!$('scanOnlyGroup').hidden&&$('scanOnly').checked; $('scanProxyMessage').textContent=scanOnly?`本次授权使用 ${proxyChoiceLabel()}，成功后服务器直连保活。`:`新账号将使用：${proxyChoiceLabel()}。已有账号重扫时保留原代理。`; }
+	function showProxyChoice(){
+	  const mode=$('scanProxyMode').value;
+	  $('scanOnlyGroup').hidden=mode==='direct';
+	  const scanOnly=!$('scanOnlyGroup').hidden&&$('scanOnly').checked;
+	  $('scanProxyMessage').textContent=scanOnly
+	    ? `本次授权使用 ${proxyChoiceLabel()}，成功后服务器直连保活。`
+	    : mode==='static'
+	      ? `扫码成功后保存 ${proxyChoiceLabel()}，已有账号会更新代理地址。`
+	      : `新账号将使用 ${proxyChoiceLabel()}。已有账号重扫时保留原代理。`;
+	}
 	function toggleProxyFields(){ const mode=$('scanProxyMode').value; $('scanStaticProxyGroup').hidden=mode!=="static"; $('scanProxyAPIGroup').hidden=mode!=="api"; $('scanProxyProfileGroup').hidden=mode!=="profile"; $('scanProvinceGroup').hidden=mode!=="profile"; $('scanCityGroup').hidden=mode!=="profile"; $('scanProxyType').disabled=mode==="direct"||mode==="profile";showProxyChoice(); }
 	async function loadScanCities(province){
 		const select=$('scanCity');

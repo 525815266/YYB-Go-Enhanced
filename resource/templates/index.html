@@ -1569,6 +1569,28 @@
       }
     }
 
+    let heartbeatRefreshPending = false;
+    async function refreshHeartbeatBars() {
+      if (document.hidden || heartbeatRefreshPending || !document.querySelector("[data-hb-account]")) return;
+      heartbeatRefreshPending = true;
+      try {
+        const accounts = await api("GET", "/accounts?include_members=1");
+        if (!Array.isArray(accounts)) return;
+        const byID = new Map(accounts.map(account => [String(account.id), account]));
+        for (const account of state.accounts) account.heartbeat = byID.get(String(account.id))?.heartbeat;
+        const now = Math.floor(Date.now() / 1000);
+        for (const slot of document.querySelectorAll("[data-hb-account]")) {
+          const account = byID.get(slot.dataset.hbAccount);
+          slot.innerHTML = account ? heartbeatRowMarkup(account, now) : "";
+          slot.parentElement.classList.toggle("lifecycle-compact", !!account?.heartbeat);
+        }
+      } catch {
+        // Keep the last received heartbeat status until the next refresh.
+      } finally {
+        heartbeatRefreshPending = false;
+      }
+    }
+
     function lifecycleMarkup(account) {
       if (account.status === "expired") return '<span class="account-lifecycle lifecycle-inactive">保活已停止 · 重新扫码后恢复</span>';
       if (account.status === "session_only") return '<span class="account-lifecycle lifecycle-inactive">授权已失效 · 仅尝试原会话，请重新扫码</span>';
@@ -1595,7 +1617,7 @@
       const hbRow = heartbeatRowMarkup(account, now);
       return `<span class="account-lifecycle${hbRow ? " lifecycle-compact" : ""}" aria-label="账号有效期">
         <span class="lifecycle-row ${autoClass}"><span class="lifecycle-label">${account.scan_product === 'gameassist' ? '刷新计划' : '保活凭据'}</span><span class="lifecycle-track"><span style="--lifecycle-color:${lifecycleColor(autoRatio / 100)};width:${autoRatio.toFixed(1)}%"></span></span><span class="lifecycle-value">${expiresAt ? lifecycleDuration(autoRemaining) : "未记录"}</span></span>
-        ${hbRow}
+        ${account.scan_product === "appstore" || account.scan_product === "gameassist" ? `<span data-hb-account="${Number(account.id)}" style="display:contents">${hbRow}</span>` : ""}
         <span class="lifecycle-row ${scanClass}" title="扫码后30天的重新授权提醒，不保证服务端在此期间持续可用"><span class="lifecycle-label">重扫提醒</span><span class="lifecycle-track"><span style="--lifecycle-color:${lifecycleColor(scanRatio / 100)};width:${scanRatio.toFixed(1)}%"></span></span><span class="lifecycle-value">${observed ? lifecycleDuration(scanRemaining) : "未记录"}</span></span>
         <span class="lifecycle-note">${observed ? `扫码 ${formatChecked(observed)}` : "扫码时间未记录"}${account.credential_expires_at ? ` · 到期 ${formatChecked(account.credential_expires_at)}` : ""}</span>
       </span>`;
@@ -2451,7 +2473,8 @@
       button.disabled = true;
       button.textContent = "删除中";
       try {
-        const result = await api("DELETE", `/accounts?ref=${encodeURIComponent(account.id)}`);
+        const result = await api("DELETE", `/accounts?account_id=${encodeURIComponent(account.id)}`);
+        if (result?.deleted !== account.id) throw new Error("服务端未确认删除所选账号");
         state.selectedOpenID = "";
         await loadAccounts();
         const cleanup = result.qinglong_cleanup === "skipped"
@@ -2687,6 +2710,7 @@
     });
     loadQingLongConfig();
     setInterval(loadHealth, 15000);
+    setInterval(refreshHeartbeatBars, 15000);
     setInterval(tickHeartbeatBars, 1000);
   </script>
   <script src="/static/js/platform.js?v=20261103-skin"></script>
