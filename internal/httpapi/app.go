@@ -890,7 +890,7 @@ func (a *App) handleAccountsRoot(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, out)
 	case http.MethodDelete:
-		acc, ok := a.resolveAccountFromQuery(w, r)
+		acc, ok := a.resolveAccountForDelete(w, r)
 		if !ok {
 			return
 		}
