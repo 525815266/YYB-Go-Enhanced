@@ -649,6 +649,17 @@ func (a *App) handleOpenAPI(w http.ResponseWriter, r *http.Request) {
 	writeRawJSON(w, http.StatusOK, openAPISpec)
 }
 
+// qrGenerationContext keeps request-scoped values but detaches QR generation
+// from client cancellation: navigating away from the scan page must not abort
+// device registration or QR image fetching already in progress.
+func qrGenerationContext(r *http.Request, timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(r.Context()), timeout)
+}
+
+func logQRGenerationFailure(r *http.Request, stage string, err error) {
+	log.Printf("qr: %s %s failed: %v", r.URL.Path, stage, err)
+}
+
 func (a *App) handleQRRoot(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/qr" && r.URL.Path != "/wx/qrcodeauth" {
 		writeError(w, http.StatusNotFound, "qr session not found")
@@ -669,7 +680,7 @@ func (a *App) handleQRRoot(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), a.cfg.RequestTimeout+35*time.Second)
+	ctx, cancel := qrGenerationContext(r, a.cfg.RequestTimeout+35*time.Second)
 	defer cancel()
 	normalizedBody, proxySpec, err := a.normalizeAccountProxyInput(ctx, body)
 	if err != nil {
@@ -678,17 +689,20 @@ func (a *App) handleQRRoot(w http.ResponseWriter, r *http.Request) {
 	}
 	client, resolvedProxy, err := a.qrClientForSpec(ctx, proxySpec)
 	if err != nil {
+		logQRGenerationFailure(r, "resolve proxy client", err)
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	if normalizedBody.ScanOnly && normalizedBody.ProviderProfileID != nil && normalizedBody.RegionCity != "" {
 		if err := a.verifyRegionalScanExit(ctx, resolvedProxy, normalizedBody); err != nil {
+			logQRGenerationFailure(r, "verify regional proxy exit", err)
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
 	}
 	img, err := client.GetQRCodeImageForProduct(ctx, product)
 	if err != nil {
+		logQRGenerationFailure(r, "generate QR image", err)
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
