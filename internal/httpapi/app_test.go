@@ -12,6 +12,24 @@ import (
 	"time"
 )
 
+func TestQRGenerationContextSurvivesClientDisconnect(t *testing.T) {
+	type contextKey struct{}
+	clientCtx, cancelClient := context.WithCancel(context.WithValue(context.Background(), contextKey{}, "kept"))
+	request := httptest.NewRequest(http.MethodPost, "/qr?as_base64=true", nil).WithContext(clientCtx)
+	ctx, cancel := qrGenerationContext(request, time.Minute)
+	defer cancel()
+
+	if got := ctx.Value(contextKey{}); got != "kept" {
+		t.Fatalf("request-scoped value = %v, want kept", got)
+	}
+	cancelClient()
+	select {
+	case <-ctx.Done():
+		t.Fatal("QR generation context was cancelled by client disconnect")
+	case <-time.After(20 * time.Millisecond):
+	}
+}
+
 func TestRunsPageExposesAccountPushSettings(t *testing.T) {
 	t.Setenv("GIN_MODE", "test")
 	app, err := NewApp(Config{ResourceRoot: filepath.Join("..", "..", "resource")})

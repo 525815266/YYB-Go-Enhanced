@@ -136,6 +136,47 @@ func StopAllDeviceSubscriptions() {
 	stopAllAppstoreSubscriptions()
 }
 
+// SubscriptionKeyForProduct 计算产品与设备 guid 对应的订阅注册表 key。
+// 产品不在订阅范围或 guid 非法时返回 false。
+func SubscriptionKeyForProduct(product, guid string) (string, bool) {
+	channel, ok := subscribeChannelForProduct(product)
+	if !ok {
+		return "", false
+	}
+	normalized, err := normalizeAppstoreGUID(guid)
+	if err != nil {
+		return "", false
+	}
+	return channel + ":" + normalized, true
+}
+
+// ActiveSubscriptionKeys 返回当前注册表中全部订阅 key 的快照。
+func ActiveSubscriptionKeys() []string {
+	appstoreSubscriptions.mu.Lock()
+	keys := make([]string, 0, len(appstoreSubscriptions.subs))
+	for k := range appstoreSubscriptions.subs {
+		keys = append(keys, k)
+	}
+	appstoreSubscriptions.mu.Unlock()
+	return keys
+}
+
+// StopSubscriptionByKey 停止并移除指定 key 的订阅，key 不存在时忽略。
+func StopSubscriptionByKey(key string) {
+	appstoreSubscriptions.remove(key)
+}
+
+// SubscriptionConnectedByKey 返回指定 key 的订阅是否存在以及当前连接状态。
+func SubscriptionConnectedByKey(key string) (exists, connected bool) {
+	appstoreSubscriptions.mu.Lock()
+	sub := appstoreSubscriptions.subs[key]
+	appstoreSubscriptions.mu.Unlock()
+	if sub == nil {
+		return false, false
+	}
+	return true, sub.isConnected()
+}
+
 // SubscriptionStatus 描述单条设备订阅连接的实时心跳状态。
 type SubscriptionStatus struct {
 	Channel         string
@@ -225,14 +266,13 @@ func (r *appstoreSubscriptionRegistry) ensure(ctx context.Context, channel, guid
 		opts.Timeout = appstoreRegisterTimeout
 	}
 	key := channel + ":" + guid
-	sub, created := r.acquire(key, channel, guid, qimei, opts)
+	sub, _ := r.acquire(key, channel, guid, qimei, opts)
 
 	waitCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
 	if err := sub.waitReady(waitCtx); err != nil {
-		if created {
-			r.discard(key, sub)
-		}
+		// 初次建连失败不丢弃订阅：保留在注册表内，由后台 run() 退避重连自愈。
+		// 真正无人引用的订阅由上层对账（reconcile）或 StopDeviceSubscription 回收。
 		return err
 	}
 	return nil
@@ -301,15 +341,6 @@ func (r *appstoreSubscriptionRegistry) acquire(key, channel, guid, qimei string,
 	}
 	go sub.run()
 	return sub, true
-}
-
-func (r *appstoreSubscriptionRegistry) discard(key string, sub *appstoreSubscription) {
-	r.mu.Lock()
-	if r.subs[key] == sub {
-		delete(r.subs, key)
-	}
-	r.mu.Unlock()
-	sub.stop()
 }
 
 func (r *appstoreSubscriptionRegistry) remove(key string) {
