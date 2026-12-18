@@ -71,8 +71,12 @@ func buildH5A8KeyPacket(st AppSession, body []byte) ([]byte, error) {
 	return append(b[:], env...), nil
 }
 
+func h5A8KeyIsAuthorizationRoute(u *url.URL) bool {
+	return u.Host == "open.weixin.qq.com" && u.Path == "/connect/oauth2/authorize"
+}
+
 // h5A8KeyFullURL validates the A8Key reply and returns the resolved
-// authorization or callback URL.
+// HTTPS authorization page or the exact terminal callback (HTTP or HTTPS).
 func h5A8KeyFullURL(reply []byte, state, callback string) (string, error) {
 	fields, err := parseH5OAuthFields(reply)
 	if err != nil {
@@ -95,21 +99,20 @@ func h5A8KeyFullURL(reply []byte, state, callback string) (string, error) {
 	}
 	full := string(fields[2].b)
 	u, err := url.Parse(full)
-	if err != nil || u.Scheme != "https" || u.User != nil {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
 		return "", errors.New("h5 a8key: unexpected authorization URL")
 	}
-	if u.Host == "open.weixin.qq.com" && u.Path == "/connect/oauth2/authorize" && u.Query().Get("state") == state {
+	if h5A8KeyIsAuthorizationRoute(u) {
+		query, err := url.ParseQuery(u.RawQuery)
+		if err != nil || u.Scheme != "https" || len(query["state"]) != 1 || query.Get("state") != state {
+			return "", errors.New("h5 a8key: authorization page validation failed")
+		}
 		return full, nil
 	}
-	if cb, cbErr := url.Parse(callback); cbErr == nil && u.Scheme == cb.Scheme && u.Host == cb.Host && u.Path == cb.Path && u.Query().Get("state") == state && u.Query().Get("code") != "" {
-		return full, nil
+	if _, err := h5OAuthCallbackCode(full, callback, state); err != nil {
+		return "", fmt.Errorf("h5 a8key: unexpected authorization URL: %w", err)
 	}
-	keys := make([]string, 0, len(u.Query()))
-	for k := range u.Query() {
-		keys = append(keys, k)
-	}
-	fmt.Printf("yyb-h5a8key: unexpected auth url scheme=%s host=%s path=%s state=%q want=%q keys=%v\n", u.Scheme, u.Host, u.Path, u.Query().Get("state"), state, keys)
-	return "", errors.New("h5 a8key: unexpected authorization URL")
+	return full, nil
 }
 
 // h5A8KeyReplyURL parses the mobile authorization page and returns the
@@ -197,7 +200,7 @@ func (p *Pool) requestH5OAuthCodeA8Key(ctx context.Context, st WmpfSession, appI
 		return nil, &H5AuthorizationAttemptError{Cause: errors.New("h5 a8key: authorization URL unparsable")}
 	}
 	var code string
-	if parsedFull.Host == "open.weixin.qq.com" {
+	if h5A8KeyIsAuthorizationRoute(parsedFull) {
 		code, err = p.h5A8KeyAuthorizeWeb(ctx, full, auth, callback)
 	} else {
 		// Silent authorization: A8Key already resolved the callback with code.
@@ -221,8 +224,8 @@ func (p *Pool) requestH5OAuthCodeA8Key(ctx context.Context, st WmpfSession, appI
 // automatically so the Location can be validated strictly.
 func (p *Pool) h5A8KeyAuthorizeWeb(ctx context.Context, full string, auth oauth.Result, callback string) (string, error) {
 	origin, err := url.Parse(full)
-	if err != nil {
-		return "", errors.New("h5 a8key: authorization URL unparsable")
+	if err != nil || origin.Scheme != "https" || origin.User != nil || !h5A8KeyIsAuthorizationRoute(origin) {
+		return "", errors.New("h5 a8key: unexpected authorization page URL")
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
