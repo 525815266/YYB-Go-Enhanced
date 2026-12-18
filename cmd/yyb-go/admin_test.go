@@ -73,6 +73,62 @@ func TestResetAdminPasswordRejectsMissingDatabaseAndDisabledAuth(t *testing.T) {
 	}
 }
 
+func TestListAdminUsersShowsOnlyEnabledAdministrators(t *testing.T) {
+	root := t.TempDir()
+	dbDir := filepath.Join(root, "db")
+	if err := os.Mkdir(dbDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	path := filepath.Join(dbDir, "auth.db")
+	store, err := auth.Open(ctx, "sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.BootstrapAdmin(ctx, "owner-admin", "fixture-password"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateUser(ctx, "regular-user", "Regular", "fixture-password", "user"); err != nil {
+		t.Fatal(err)
+	}
+	disabled, err := store.CreateUser(ctx, "disabled-admin", "Disabled", "fixture-password", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpdateUser(ctx, 0, disabled.ID, "admin", false); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := listAdminUsers(httpapi.Config{AuthDriver: "sqlite", ResourceRoot: root}, &output); err != nil {
+		t.Fatal(err)
+	}
+	got := output.String()
+	if !strings.Contains(got, `"owner-admin"`) {
+		t.Fatal("enabled administrator was not listed")
+	}
+	for _, secretOrExcluded := range []string{"fixture-password", "regular-user", "disabled-admin"} {
+		if strings.Contains(got, secretOrExcluded) {
+			t.Fatalf("unexpected output: %q", secretOrExcluded)
+		}
+	}
+	if _, err := store.Authenticate(ctx, "owner-admin", "fixture-password"); err != nil {
+		t.Fatal("administrator credentials changed", err)
+	}
+}
+
+func TestListAdminUsersDoesNotCreateAuthDatabase(t *testing.T) {
+	root := t.TempDir()
+	for _, driver := range []string{"sqlite", "none"} {
+		if err := listAdminUsers(httpapi.Config{AuthDriver: driver, ResourceRoot: root}, &bytes.Buffer{}); err == nil {
+			t.Fatalf("unexpected success with driver %q", driver)
+		}
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Fatal("listing created a database or runtime directories")
+	}
+}
+
 func TestReadAdminPasswordValidatesInput(t *testing.T) {
 	for _, password := range []string{"", "short\n", strings.Repeat("x", 73), strings.Repeat("x", 1000)} {
 		if _, err := readAdminPassword(passwordInput(t, password), &bytes.Buffer{}); err == nil {

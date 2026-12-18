@@ -17,22 +17,57 @@ import (
 	"yyb_go/internal/httpapi"
 )
 
-func resetAdminPassword(cfg httpapi.Config, username string, input *os.File, output io.Writer) error {
+func recoveryAuthDatabase(cfg httpapi.Config, output io.Writer) (string, string, error) {
 	driver, dsn, err := cfg.AuthDatabase()
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	if driver != "sqlite" && driver != "mysql" {
-		return errors.New("请使用服务实际的 YYB_AUTH_DRIVER（sqlite 或 mysql）及认证数据库配置")
+		return "", "", errors.New("请使用服务实际的 YYB_AUTH_DRIVER（sqlite 或 mysql）及认证数据库配置")
 	}
 	if driver == "sqlite" {
 		path, err := existingAuthFile(dsn)
 		if err != nil {
-			return err
+			return "", "", err
 		}
 		fmt.Fprintln(output, "认证数据库：", path)
 	} else {
 		fmt.Fprintln(output, "认证数据库：MySQL（使用当前配置，不回显连接凭据）")
+	}
+	return driver, dsn, nil
+}
+
+func listAdminUsers(cfg httpapi.Config, output io.Writer) error {
+	driver, dsn, err := recoveryAuthDatabase(cfg, output)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	store, err := auth.OpenExisting(ctx, driver, dsn)
+	if err != nil {
+		return errors.New("无法连接认证数据库，请核对与运行服务相同的配置及文件权限")
+	}
+	defer store.Close()
+	usernames, err := store.ListEnabledAdminUsernames(ctx)
+	if err != nil {
+		return errors.New("无法读取管理员列表，请核对认证库配置及读取权限")
+	}
+	if len(usernames) == 0 {
+		fmt.Fprintln(output, "未找到已启用的管理员；请核对是否使用了服务的认证库。")
+		return nil
+	}
+	fmt.Fprintln(output, "已启用的管理员用户名：")
+	for _, username := range usernames {
+		fmt.Fprintf(output, "  %q\n", username)
+	}
+	return nil
+}
+
+func resetAdminPassword(cfg httpapi.Config, username string, input *os.File, output io.Writer) error {
+	driver, dsn, err := recoveryAuthDatabase(cfg, output)
+	if err != nil {
+		return err
 	}
 	password, err := readAdminPassword(input, output)
 	if err != nil {

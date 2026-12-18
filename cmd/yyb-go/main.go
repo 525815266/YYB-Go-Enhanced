@@ -30,6 +30,7 @@ func main() {
 	keepAliveInterval := flag.Duration("keepalive-interval", 2*time.Minute, "account keepalive check interval; 0 disables")
 	keepAliveAhead := flag.Duration("keepalive-ahead", 4*time.Minute, "refresh credentials this long before expiry")
 	resetAdmin := flag.String("reset-admin-password", "", "reset an existing administrator's password locally, then exit; password is read from stdin")
+	listAdmins := flag.Bool("list-admin-users", false, "list enabled administrator usernames from the existing authentication database, then exit")
 	flag.Parse()
 	executable, executableErr := os.Executable()
 	executableDir := ""
@@ -188,6 +189,15 @@ func main() {
 		DisableH5PreferNonAppstore: !envBool("YYB_H5_PREFER_NON_APPSTORE", true),
 	}
 
+	if *listAdmins {
+		if *resetAdmin != "" {
+			log.Fatal("-list-admin-users 和 -reset-admin-password 请分开执行")
+		}
+		if err := listAdminUsers(cfg, os.Stdout); err != nil {
+			log.Fatalf("无法查询管理员：%v", err)
+		}
+		return
+	}
 	if *resetAdmin != "" {
 		if err := resetAdminPassword(cfg, *resetAdmin, os.Stdin, os.Stdout); err != nil {
 			log.Fatalf("重置失败：%v", err)
