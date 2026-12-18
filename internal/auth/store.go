@@ -462,6 +462,24 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 	return out, rows.Err()
 }
 
+// ListEnabledAdminUsernames lists only accounts eligible for local recovery.
+func (s *Store) ListEnabledAdminUsernames(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT username FROM users WHERE role='admin' AND enabled=TRUE ORDER BY username")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var usernames []string
+	for rows.Next() {
+		var username string
+		if err := rows.Scan(&username); err != nil {
+			return nil, err
+		}
+		usernames = append(usernames, username)
+	}
+	return usernames, rows.Err()
+}
+
 func (s *Store) GetUser(ctx context.Context, id int64) (*User, error) {
 	var u User
 	err := s.db.QueryRowContext(ctx, `SELECT id, username, display_name, role, enabled, login_count, last_login_at, created_at, updated_at FROM users WHERE id=?`, id).Scan(&u.ID, &u.Username, &u.DisplayName, &u.Role, &u.Enabled, &u.LoginCount, &u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt)
