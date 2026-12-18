@@ -165,6 +165,59 @@ func TestWSHandshakePreservesPipelinedServerFrames(t *testing.T) {
 	}
 }
 
+func TestSubscriptionKeyForProduct(t *testing.T) {
+	key, ok := SubscriptionKeyForProduct("appstore", "ABCDEF01-2345-6789-ABCD-EF0123456789")
+	if !ok || key != "pcyyb:abcdef0123456789abcdef0123456789" {
+		t.Fatalf("appstore key = %q, %v, want pcyyb:abcdef0123456789abcdef0123456789", key, ok)
+	}
+	key, ok = SubscriptionKeyForProduct("gameassist", "abcdef0123456789abcdef0123456789")
+	if !ok || key != "syzs:abcdef0123456789abcdef0123456789" {
+		t.Fatalf("gameassist key = %q, %v", key, ok)
+	}
+	if _, ok = SubscriptionKeyForProduct("pcmgr", "abcdef0123456789abcdef0123456789"); ok {
+		t.Fatal("pcmgr must not produce a subscription key")
+	}
+	if _, ok = SubscriptionKeyForProduct("appstore", "not-a-guid"); ok {
+		t.Fatal("invalid guid must not produce a subscription key")
+	}
+}
+
+// 初次建连失败时订阅必须保留在注册表内，由后台 run() 退避重连；
+// 上层通过 StopSubscriptionByKey 主动回收。
+func TestEnsureFailureKeepsSubscriptionForRetry(t *testing.T) {
+	origURL := appstoreSubscribeURLVar
+	appstoreSubscribeURLVar = "wss://127.0.0.1:1/pcyyb/subscribe"
+	t.Cleanup(func() {
+		appstoreSubscribeURLVar = origURL
+		stopAllAppstoreSubscriptions()
+	})
+
+	guid := "ffeeddccbbaa99887766554433221100"
+	key, ok := SubscriptionKeyForProduct("appstore", guid)
+	if !ok {
+		t.Fatalf("SubscriptionKeyForProduct() not ok")
+	}
+	err := appstoreSubscriptions.ensure(context.Background(), subscribeChannelAppstore, guid, "", appstoreDialOptions{Timeout: 300 * time.Millisecond})
+	if err == nil {
+		t.Fatal("expected ensure error for unreachable gateway")
+	}
+	exists, connected := SubscriptionConnectedByKey(key)
+	if !exists {
+		t.Fatal("failed first connect must keep the subscription registered for background retry")
+	}
+	if connected {
+		t.Fatal("unreachable gateway must not report connected")
+	}
+	if keys := ActiveSubscriptionKeys(); len(keys) != 1 || keys[0] != key {
+		t.Fatalf("ActiveSubscriptionKeys() = %v, want [%s]", keys, key)
+	}
+
+	StopSubscriptionByKey(key)
+	if exists, _ = SubscriptionConnectedByKey(key); exists {
+		t.Fatal("StopSubscriptionByKey must remove the subscription")
+	}
+}
+
 func TestSubscriptionDetectsServerCloseImmediately(t *testing.T) {
 	cConn, sConn := net.Pipe()
 	sub := &appstoreSubscription{

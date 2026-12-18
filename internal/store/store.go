@@ -1266,12 +1266,26 @@ func stringCredential(values map[string]any, key string) string {
 
 // keepChannelMarkers retains only a known, non-secret provider marker when a
 // rejected authorization is wiped. Channel identity must outlive its secrets.
+// Device identity (device_guid/device_qimei36) is preserved as well: it is not
+// a login secret, and keeping it lets the expired account release its device
+// subscription and reuse the same device identity on the next update scan.
 func keepChannelMarkers(credentials map[string]any) map[string]any {
+	var kept map[string]any
+	preserve := func(key string) {
+		if value := stringCredential(credentials, key); value != "" {
+			if kept == nil {
+				kept = map[string]any{}
+			}
+			kept[key] = value
+		}
+	}
 	switch provider := stringCredential(credentials, "provider"); provider {
 	case "pcmgr", "gameassist", "qbbrowser", "ldplayer":
-		return map[string]any{"provider": provider}
+		preserve("provider")
 	}
-	return nil
+	preserve("device_guid")
+	preserve("device_qimei36")
+	return kept
 }
 
 func int64Credential(values map[string]any, key string) int64 {

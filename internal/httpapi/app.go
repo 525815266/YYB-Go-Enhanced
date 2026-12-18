@@ -838,16 +838,18 @@ func (a *App) handleQR(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := a.claimScannedAccount(r, acc.ID); err != nil {
+			login.cancelled = true
 			if !existed {
-				_ = a.db.DeleteAccount(r.Context(), acc.ID)
+				a.deleteFailedScannedAccount(r.Context(), acc)
 			}
 			writeError(w, http.StatusForbidden, err.Error())
 			return
 		}
 		if err := a.saveNewAccountProxy(r.Context(), acc.ID, existed, login.ProxyIn, login.ProxySpec); err != nil {
+			login.cancelled = true
 			if !existed {
 				// Do not leave a phantom account when the optional proxy save fails.
-				_ = a.db.DeleteAccount(r.Context(), acc.ID)
+				a.deleteFailedScannedAccount(r.Context(), acc)
 			}
 			writeError(w, http.StatusInternalServerError, "保存账号代理失败: "+err.Error())
 			return
@@ -1557,7 +1559,10 @@ func (a *App) releaseUnusedDeviceSubscription(ctx context.Context, product, guid
 	qr.StopDeviceSubscription(product, guid)
 }
 
-// StartDeviceSubscriptions 在后台为已有未过期且已绑定设备 guid 的账号恢复订阅心跳。
+const deviceSubscriptionReconcileInterval = 30 * time.Second
+
+// StartDeviceSubscriptions 启动设备订阅对账（reconcile）：
+// 启动时立即对账一次，之后按固定周期对账，整个生命周期只有一个对账入口。
 func (a *App) StartDeviceSubscriptions() {
 	if a.db == nil {
 		return
@@ -1575,55 +1580,197 @@ func (a *App) StartDeviceSubscriptions() {
 
 	go func() {
 		defer close(done)
-		accounts, err := a.db.ListAccounts(ctx)
-		if err != nil || ctx.Err() != nil {
+		a.reconcileDeviceSubscriptions(ctx)
+		ticker := time.NewTicker(deviceSubscriptionReconcileInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				a.reconcileDeviceSubscriptions(ctx)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+}
+
+// deviceSubscriptionTarget 描述一次订阅对账中的期望订阅。
+// 是否被引用决定能否回收；是否可建连决定本轮是否补建——
+// 代理暂时不可解析只禁止本轮补建，不触发回收。
+type deviceSubscriptionTarget struct {
+	key            string
+	product        string
+	guid           string
+	qimei          string
+	proxyValue     string
+	fallbackDirect bool
+	connectable    bool
+}
+
+// reconcileDeviceSubscriptions 以"未过期账号 ∪ 在途扫码/快捷登录会话"为期望集合，
+// 对账订阅注册表：无人引用的订阅停掉（回收孤儿），被引用但未连接的补建。
+func (a *App) reconcileDeviceSubscriptions(ctx context.Context) {
+	if a.db == nil || ctx.Err() != nil {
+		return
+	}
+	expected := make(map[string]deviceSubscriptionTarget)
+	if accounts, err := a.db.ListAccounts(ctx); err == nil {
+		for _, acc := range accounts {
+			if target, ok := a.deviceSubscriptionTargetForAccount(ctx, acc); ok {
+				expected[target.key] = target
+			}
+		}
+	}
+	// 在途会话只按会话自身 TTL 计入（口径与 pruneQR/pruneQuickSessions 一致），
+	// 避免授权确认前的订阅被对账误回收；账号目标优先于会话目标。
+	a.mu.Lock()
+	qrSessions := make([]*qrLoginSession, 0, len(a.qrSessions))
+	for _, sess := range a.qrSessions {
+		qrSessions = append(qrSessions, sess)
+	}
+	quickSessions := make([]quickLoginSession, 0, len(a.quickSessions))
+	for _, sess := range a.quickSessions {
+		quickSessions = append(quickSessions, sess)
+	}
+	a.mu.Unlock()
+	for _, sess := range qrSessions {
+		if sess == nil || sess.Session == nil {
+			continue
+		}
+		guid := strings.TrimSpace(sess.Session.ClientGUID)
+		if guid == "" || sess.Session.Age() > a.cfg.QRSessionTTL {
+			continue
+		}
+		sess.mu.Lock()
+		cancelled := sess.cancelled
+		sess.mu.Unlock()
+		if cancelled {
+			continue
+		}
+		target, ok := a.deviceSubscriptionTargetForSession(ctx, sess.Session.Product, guid, sess.Session.Qimei36, sess.ProxySpec)
+		if !ok {
+			continue
+		}
+		if _, exists := expected[target.key]; !exists {
+			expected[target.key] = target
+		}
+	}
+	for _, sess := range quickSessions {
+		guid := strings.TrimSpace(sess.DeviceGUID)
+		if guid == "" || time.Since(sess.CreatedAt) > a.cfg.QRSessionTTL {
+			continue
+		}
+		target, ok := a.deviceSubscriptionTargetForSession(ctx, sess.Product, guid, sess.DeviceQimei36, sess.ProxySpec)
+		if !ok {
+			continue
+		}
+		if _, exists := expected[target.key]; !exists {
+			expected[target.key] = target
+		}
+	}
+	for _, key := range qr.ActiveSubscriptionKeys() {
+		if ctx.Err() != nil {
 			return
 		}
-		sem := make(chan struct{}, 4)
-		var wg sync.WaitGroup
-	accountsLoop:
-		for _, acc := range accounts {
-			if ctx.Err() != nil {
-				break accountsLoop
-			}
-			if acc == nil || accountStatus(acc) == "expired" || acc.Credentials == nil {
-				continue
-			}
-			product := acc.ScanProduct()
-			if product != "appstore" && product != "gameassist" {
-				continue
-			}
-			guid, _ := acc.Credentials["device_guid"].(string)
-			guid = strings.TrimSpace(guid)
-			if guid == "" {
-				continue
-			}
-			qimei, _ := acc.Credentials["device_qimei36"].(string)
-			if product == "appstore" {
-				// 应用宝启动恢复统一使用当前配置的设备 qimei36。
-				qimei = qr.RealAppstoreQimei36()
-			}
-			if setting, serr := a.db.AccountProxySettingOrDefault(ctx, acc.ID); serr == nil && setting.Mode == "api" {
-				continue
-			}
-			proxyValue, fallbackDirect, perr := a.resolveWXAppProxy(ctx, acc.ID)
-			if perr != nil {
-				continue
-			}
-			select {
-			case sem <- struct{}{}:
-			case <-ctx.Done():
-				break accountsLoop
-			}
-			wg.Add(1)
-			go func(product, guid, qimei, proxyValue string, fallbackDirect bool) {
-				defer wg.Done()
-				defer func() { <-sem }()
-				_ = qr.EnsureAccountDeviceSubscription(ctx, product, guid, qimei, proxyValue, fallbackDirect)
-			}(product, guid, qimei, proxyValue, fallbackDirect)
+		if _, ok := expected[key]; !ok {
+			qr.StopSubscriptionByKey(key)
 		}
-		wg.Wait()
-	}()
+	}
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for _, target := range expected {
+		if !target.connectable {
+			continue
+		}
+		exists, connected := qr.SubscriptionConnectedByKey(target.key)
+		if exists && connected {
+			continue
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			return
+		}
+		wg.Add(1)
+		go func(t deviceSubscriptionTarget) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			_ = qr.EnsureAccountDeviceSubscription(ctx, t.product, t.guid, t.qimei, t.proxyValue, t.fallbackDirect)
+		}(target)
+	}
+	wg.Wait()
+}
+
+// deviceSubscriptionTargetForAccount 计算账号对应的期望订阅。
+// 代理解析失败时账号仍算被引用（禁止回收），只是本轮不可补建。
+func (a *App) deviceSubscriptionTargetForAccount(ctx context.Context, acc *store.WechatAccount) (deviceSubscriptionTarget, bool) {
+	var target deviceSubscriptionTarget
+	if acc == nil || accountStatus(acc) == "expired" || acc.Credentials == nil {
+		return target, false
+	}
+	product := acc.ScanProduct()
+	if product != "appstore" && product != "gameassist" {
+		return target, false
+	}
+	guid, _ := acc.Credentials["device_guid"].(string)
+	guid = strings.TrimSpace(guid)
+	if guid == "" {
+		return target, false
+	}
+	key, ok := qr.SubscriptionKeyForProduct(product, guid)
+	if !ok {
+		return target, false
+	}
+	target = deviceSubscriptionTarget{key: key, product: product, guid: guid}
+	qimei, _ := acc.Credentials["device_qimei36"].(string)
+	if product == "appstore" {
+		// 应用宝统一使用当前配置的设备 qimei36。
+		qimei = qr.RealAppstoreQimei36()
+	}
+	target.qimei = qimei
+	if setting, serr := a.db.AccountProxySettingOrDefault(ctx, acc.ID); serr == nil && setting.Mode == "api" {
+		return deviceSubscriptionTarget{}, false
+	}
+	proxyValue, fallbackDirect, perr := a.resolveWXAppProxy(ctx, acc.ID)
+	if perr != nil {
+		return target, true
+	}
+	target.proxyValue = proxyValue
+	target.fallbackDirect = fallbackDirect
+	target.connectable = true
+	return target, true
+}
+
+// deviceSubscriptionTargetForSession 计算在途扫码/快捷登录会话对应的期望订阅。
+// 代理解析失败时会话仍算被引用（禁止回收），只是本轮不可补建。
+func (a *App) deviceSubscriptionTargetForSession(ctx context.Context, product, guid, qimei string, spec proxysource.Spec) (deviceSubscriptionTarget, bool) {
+	var target deviceSubscriptionTarget
+	key, ok := qr.SubscriptionKeyForProduct(product, guid)
+	if !ok {
+		return target, false
+	}
+	target = deviceSubscriptionTarget{key: key, product: product, guid: guid, qimei: qimei}
+	proxyValue, err := a.resolveProxySpec(ctx, spec)
+	if err != nil {
+		return target, true
+	}
+	target.proxyValue = proxyValue
+	target.connectable = true
+	return target, true
+}
+
+// deleteFailedScannedAccount 删除建号失败产生的账号，并释放其设备订阅，避免孤儿。
+func (a *App) deleteFailedScannedAccount(ctx context.Context, acc *store.WechatAccount) {
+	if acc == nil {
+		return
+	}
+	product := acc.ScanProduct()
+	guid, _ := acc.Credentials["device_guid"].(string)
+	_ = a.db.DeleteAccount(ctx, acc.ID)
+	if strings.TrimSpace(guid) != "" {
+		a.releaseUnusedDeviceSubscription(ctx, product, guid)
+	}
 }
 
 func (a *App) serveAvatar(w http.ResponseWriter, r *http.Request, acc *store.WechatAccount) {
@@ -1646,6 +1793,14 @@ func (a *App) storeFromScan(ctx context.Context, loginBuffer string, creds proto
 	nick := pickNickname(userInfo, creds.Nickname)
 	avatar := a.resolveAvatar(ctx, openid, userInfo)
 	status := "alive"
+	// 覆盖 credentials 前先记录旧设备标识：换 guid 成功后需要释放旧订阅，避免孤儿。
+	var oldProduct, oldGUID string
+	if prev, err := a.db.GetAccountByOpenID(ctx, openid); err == nil && prev != nil {
+		oldProduct = prev.ScanProduct()
+		if prev.Credentials != nil {
+			oldGUID, _ = prev.Credentials["device_guid"].(string)
+		}
+	}
 	acc, err := a.db.UpsertAccount(ctx, openid, loginBuffer, stringPtrMaybe(nick), stringPtrMaybe(nick), stringPtrMaybe(avatar), userInfo, creds.ToMapForScan(), &status, scanOnly...)
 	if err == nil {
 		if len(scanOnly) > 0 && scanOnly[0] {
@@ -1655,6 +1810,9 @@ func (a *App) storeFromScan(ctx context.Context, loginBuffer string, creds proto
 		// A new authorization starts with a clean breaker.
 		a.circuit.forget(acc.ID)
 		a.clearFleetMemberPenalty(acc.ID)
+		if oldGUID = strings.TrimSpace(oldGUID); oldGUID != "" && !strings.EqualFold(oldGUID, strings.TrimSpace(creds.DeviceGUID)) {
+			a.releaseUnusedDeviceSubscription(ctx, oldProduct, oldGUID)
+		}
 		a.events.Emit("account.scanned", eventlog.ForAccount(acc))
 	}
 	return acc, err

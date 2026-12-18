@@ -434,6 +434,10 @@ func (a *App) refreshAccountOnce(ctx context.Context, acc *store.WechatAccount, 
 		} else if status == "expired" || status == store.StatusSessionOnly {
 			if status == "expired" {
 				a.invalidateProxyLease(latest.ID)
+				// 设备标识在凭据清理时被保留，直接用它释放设备订阅，避免孤儿。
+				if guid, _ := latest.Credentials["device_guid"].(string); strings.TrimSpace(guid) != "" {
+					a.releaseUnusedDeviceSubscription(ctx, latest.ScanProduct(), guid)
+				}
 			}
 			a.clearKeepAliveRetry(latest.ID)
 			a.notifyOffline(latest, status, err)
