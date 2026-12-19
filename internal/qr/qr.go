@@ -284,7 +284,13 @@ func (c *Client) CreateSessionForProductWithDevice(ctx context.Context, product,
 				return nil, err
 			}
 			device = resolved
-			log.Printf("yyb-scan: product=appstore guid=%s qimei36=%s 设备已登记", shortGUID(device.GUID), shortID(device.Qimei36))
+			source := "new"
+			if RealAppstoreQimei36() != "" {
+				source = "env"
+			} else if strings.TrimSpace(boundGUID) != "" && strings.EqualFold(strings.TrimSpace(boundGUID), device.GUID) {
+				source = "bound"
+			}
+			log.Printf("yyb-scan: product=appstore guid=%s qimei36=%s source=%s 设备已登记", shortGUID(device.GUID), shortID(device.Qimei36), source)
 		} else {
 			resolved, err := resolveGameAssistDevice(ctx, boundGUID, boundQimei, c.dialOptions(), true, c.offlineMint)
 			if err != nil {

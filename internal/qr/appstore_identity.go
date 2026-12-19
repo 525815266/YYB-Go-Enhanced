@@ -60,7 +60,17 @@ func IsPCAppstoreQimei36(q string) bool {
 	return s[24:28] == "3000"
 }
 
-// currentAppstoreProfile 读取环境变量中的真实设备标识；未配置或 qimei36 非法时返回零值。
+func logIgnoredAppstoreQimeiEnv(raw, reason string) {
+	key := raw + "|" + reason
+	invalidAppstoreQimeiMu.Lock()
+	if lastInvalidAppstoreQimei != key {
+		lastInvalidAppstoreQimei = key
+		log.Printf("yyb-appstore: 环境变量 %s %s，已忽略", envAppstoreQimei36, reason)
+	}
+	invalidAppstoreQimeiMu.Unlock()
+}
+
+// currentAppstoreProfile 读取环境变量中的真实设备标识；未配置、格式非法、命中旧共享值或非 PC 端 3000 型时返回零值。
 func currentAppstoreProfile() appstoreDeviceProfile {
 	raw := strings.TrimSpace(os.Getenv(envAppstoreQimei36))
 	if raw == "" {
@@ -68,12 +78,15 @@ func currentAppstoreProfile() appstoreDeviceProfile {
 	}
 	qimei := normalizeAppstoreQimei36(raw)
 	if qimei == "" {
-		invalidAppstoreQimeiMu.Lock()
-		if lastInvalidAppstoreQimei != raw {
-			lastInvalidAppstoreQimei = raw
-			log.Printf("yyb-appstore: 环境变量 %s 格式无效（需 36 位十六进制），已忽略", envAppstoreQimei36)
-		}
-		invalidAppstoreQimeiMu.Unlock()
+		logIgnoredAppstoreQimeiEnv(raw, "格式无效（需 36 位十六进制）")
+		return appstoreDeviceProfile{}
+	}
+	if IsLegacySharedAppstoreQimei36(qimei) {
+		logIgnoredAppstoreQimeiEnv(raw, "为已风控拉黑的旧共享默认值")
+		return appstoreDeviceProfile{}
+	}
+	if !IsPCAppstoreQimei36(qimei) {
+		logIgnoredAppstoreQimeiEnv(raw, "不是 PC 端 3000 型设备标识")
 		return appstoreDeviceProfile{}
 	}
 	return appstoreDeviceProfile{
@@ -109,7 +122,7 @@ func EffectiveAppstoreQimei36(guid, boundQimei string) string {
 		return p.Qimei36
 	}
 	q := normalizeAppstoreQimei36(boundQimei)
-	if q == "" || IsLegacySharedAppstoreQimei36(q) {
+	if q == "" || IsLegacySharedAppstoreQimei36(q) || !IsPCAppstoreQimei36(q) {
 		return derivedQimei36(guid)
 	}
 	return q

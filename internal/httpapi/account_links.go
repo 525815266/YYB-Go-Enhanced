@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"yyb_go/internal/eventlog"
+	"yyb_go/internal/qr"
 	"yyb_go/internal/store"
 )
 
@@ -44,6 +45,101 @@ func accountDeviceIdentity(acc *store.WechatAccount) (guid, qimei string) {
 		qimei = v
 	}
 	return guid, qimei
+}
+
+const (
+	maxRejectedAccountEntries  = 512
+	maxRejectedGUIDsPerAccount = 16
+)
+
+func (a *App) markAccountDeviceRejected(accountID int64, guid string) {
+	guid = strings.ToLower(strings.TrimSpace(guid))
+	if accountID <= 0 || guid == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.rejectedAccountDevices == nil {
+		a.rejectedAccountDevices = make(map[int64]map[string]struct{})
+	}
+	if len(a.rejectedAccountDevices) >= maxRejectedAccountEntries {
+		if _, exists := a.rejectedAccountDevices[accountID]; !exists {
+			for k := range a.rejectedAccountDevices {
+				delete(a.rejectedAccountDevices, k)
+				break
+			}
+		}
+	}
+	set := a.rejectedAccountDevices[accountID]
+	if set == nil {
+		set = make(map[string]struct{})
+		a.rejectedAccountDevices[accountID] = set
+	}
+	if len(set) >= maxRejectedGUIDsPerAccount {
+		if _, exists := set[guid]; !exists {
+			for k := range set {
+				delete(set, k)
+				break
+			}
+		}
+	}
+	set[guid] = struct{}{}
+}
+
+func (a *App) isAccountDeviceRejected(accountID int64, guid string) bool {
+	guid = strings.ToLower(strings.TrimSpace(guid))
+	if accountID <= 0 || guid == "" {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, rejected := a.rejectedAccountDevices[accountID][guid]
+	return rejected
+}
+
+func (a *App) clearAccountDeviceRejections(accountID int64) {
+	if accountID <= 0 {
+		return
+	}
+	a.mu.Lock()
+	delete(a.rejectedAccountDevices, accountID)
+	a.mu.Unlock()
+}
+
+func (a *App) reusableUpdateDeviceIdentity(link *store.AccountLink, base *store.WechatAccount, product string) (guid, qimei string) {
+	if link == nil || link.Kind != accountLinkKindUpdate || link.AllowMultiChannel {
+		return "", ""
+	}
+	if base == nil || product != base.ScanProduct() || accountStatus(base) == "expired" {
+		return "", ""
+	}
+	guid, qimei = accountDeviceIdentity(base)
+	guid = strings.TrimSpace(guid)
+	if guid == "" || a.isAccountDeviceRejected(base.ID, guid) {
+		return "", ""
+	}
+	if product == "appstore" {
+		qimei = strings.TrimSpace(qimei)
+		if qimei == "" || qr.IsLegacySharedAppstoreQimei36(qimei) || !qr.IsPCAppstoreQimei36(qimei) {
+			return "", ""
+		}
+	}
+	return guid, qimei
+}
+
+func (a *App) handleLinkCallbackFailure(link *store.AccountLink, login *qrLoginSession, err error) {
+	if !isTerminalCallbackError(err) {
+		return
+	}
+	rejectedGUID := ""
+	var cb *qr.AppstoreCallbackError
+	if errors.As(err, &cb) && cb.Status == http.StatusForbidden && login != nil && login.Session != nil {
+		rejectedGUID = strings.TrimSpace(login.Session.ClientGUID)
+	}
+	a.retireCallbackFailedQRSession(login)
+	if link != nil && link.Kind == accountLinkKindUpdate && link.AccountID > 0 && rejectedGUID != "" {
+		a.markAccountDeviceRejected(link.AccountID, rejectedGUID)
+	}
 }
 
 const accountLinkCleanupInterval = 10 * time.Minute
@@ -608,6 +704,7 @@ func (a *App) handleAccountLink(w http.ResponseWriter, r *http.Request) {
 		}
 		result, err := login.Client.PollQRCode(r.Context(), login.Session)
 		if err != nil {
+			a.handleLinkCallbackFailure(link, login, err)
 			if writeCallbackError(w, err) {
 				return
 			}
@@ -669,10 +766,7 @@ func (a *App) handleAccountLinkQRCreate(w http.ResponseWriter, r *http.Request, 
 		writeError(w, status, err.Error())
 		return
 	}
-	boundGUID, boundQimei := "", ""
-	if link.Kind == accountLinkKindUpdate {
-		boundGUID, boundQimei = accountDeviceIdentity(base)
-	}
+	boundGUID, boundQimei := a.reusableUpdateDeviceIdentity(link, base, product)
 	img, err := client.GetQRCodeImageForProductWithDevice(r.Context(), product, boundGUID, boundQimei)
 	if err != nil {
 		if body.Region != nil {
@@ -743,6 +837,7 @@ func (a *App) confirmAccountLinkQR(w http.ResponseWriter, r *http.Request, token
 	}
 	result, err := a.getLoginBufferWithRetry(r.Context(), login)
 	if err != nil {
+		a.handleLinkCallbackFailure(link, login, err)
 		writeBufferError(w, err, login.ProxyIn.ScanOnly)
 		return
 	}
@@ -803,6 +898,9 @@ func (a *App) confirmAccountLinkQR(w http.ResponseWriter, r *http.Request, token
 			writeError(w, 409, "账号渠道已变化，请重新生成二维码")
 			return
 		}
+		oldProduct := before.ScanProduct()
+		oldGUID, _ := before.Credentials["device_guid"].(string)
+		oldGUID = strings.TrimSpace(oldGUID)
 		// Share the lock with keepalive. Its CAS also rejects any older snapshot.
 		lock := a.refreshLockFor(before.ID)
 		select {
@@ -825,6 +923,10 @@ func (a *App) confirmAccountLinkQR(w http.ResponseWriter, r *http.Request, token
 		if err != nil {
 			writeError(w, 500, "保存账号更新失败")
 			return
+		}
+		a.clearAccountDeviceRejections(acc.ID)
+		if oldGUID != "" && (oldProduct != acc.ScanProduct() || !strings.EqualFold(oldGUID, strings.TrimSpace(result.Credentials.DeviceGUID))) {
+			a.releaseUnusedDeviceSubscription(r.Context(), oldProduct, oldGUID)
 		}
 		a.invalidateProxyLease(acc.ID)
 		a.clearKeepAliveRetry(acc.ID)

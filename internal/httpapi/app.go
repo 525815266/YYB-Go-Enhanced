@@ -150,10 +150,11 @@ type App struct {
 	pacer              *accountPacer
 	codeBurst          *codeBurstLimiter
 
-	mu                sync.Mutex
-	qrSessions        map[string]*qrLoginSession
-	quickSessions     map[string]quickLoginSession
-	fleetDemoted      map[int64]fleetPenalty
+	mu                     sync.Mutex
+	qrSessions             map[string]*qrLoginSession
+	quickSessions          map[string]quickLoginSession
+	rejectedAccountDevices map[int64]map[string]struct{}
+	fleetDemoted           map[int64]fleetPenalty
 	refreshLocksMu    sync.Mutex
 	refreshLocks      map[int64]chan struct{}
 	loginMu           sync.Mutex
@@ -788,6 +789,9 @@ func (a *App) handleQR(w http.ResponseWriter, r *http.Request) {
 		}
 		result, err := login.Client.PollQRCode(r.Context(), login.Session)
 		if err != nil {
+			if isTerminalCallbackError(err) {
+				a.retireCallbackFailedQRSession(login)
+			}
 			if writeCallbackError(w, err) {
 				return
 			}
@@ -820,6 +824,9 @@ func (a *App) handleQR(w http.ResponseWriter, r *http.Request) {
 		}
 		result, err := a.getLoginBufferWithRetry(r.Context(), login)
 		if err != nil {
+			if isTerminalCallbackError(err) {
+				a.retireCallbackFailedQRSession(login)
+			}
 			writeBufferError(w, err, login.ProxyIn.ScanOnly)
 			return
 		}
@@ -857,9 +864,8 @@ func (a *App) handleQR(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := a.claimScannedAccount(r, acc.ID); err != nil {
-			login.mu.Lock()
 			login.cancelled = true
-			login.mu.Unlock()
+			dropAfterConfirm = true
 			if !existed {
 				a.deleteFailedScannedAccount(r.Context(), acc)
 			}
@@ -867,9 +873,8 @@ func (a *App) handleQR(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := a.saveNewAccountProxy(r.Context(), acc.ID, existed, login.ProxyIn, login.ProxySpec); err != nil {
-			login.mu.Lock()
 			login.cancelled = true
-			login.mu.Unlock()
+			dropAfterConfirm = true
 			if !existed {
 				// Do not leave a phantom account when the optional proxy save fails.
 				a.deleteFailedScannedAccount(r.Context(), acc)
@@ -1740,9 +1745,9 @@ func (a *App) reconcileDeviceSubscriptions(ctx context.Context) {
 			continue
 		}
 		login.mu.Lock()
-		cancelled := login.cancelled
+		retired := login.cancelled || login.callbackRejected
 		login.mu.Unlock()
-		if cancelled {
+		if retired {
 			continue
 		}
 		if key, ok := qr.DeviceSubscriptionKey(login.Session.Product, login.Session.ClientGUID); ok {
@@ -1802,6 +1807,7 @@ func (a *App) storeFromScan(ctx context.Context, loginBuffer string, creds proto
 	status := "alive"
 	acc, err := a.db.UpsertAccount(ctx, openid, loginBuffer, stringPtrMaybe(nick), stringPtrMaybe(nick), stringPtrMaybe(avatar), userInfo, creds.ToMapForScan(), &status, scanOnly...)
 	if err == nil {
+		a.clearAccountDeviceRejections(acc.ID)
 		if oldGUID != "" && (oldProduct != acc.ScanProduct() || !strings.EqualFold(oldGUID, strings.TrimSpace(creds.DeviceGUID))) {
 			a.releaseUnusedDeviceSubscription(ctx, oldProduct, oldGUID)
 		}
@@ -2306,6 +2312,26 @@ func (a *App) dropQRSession(id string) {
 	delete(a.qrSessions, id)
 	a.mu.Unlock()
 	_ = os.Remove(a.resources.qrPath(id))
+	if unusedGUID != "" {
+		a.releaseUnusedDeviceSubscription(context.Background(), unusedProduct, unusedGUID)
+	}
+}
+
+// retireCallbackFailedQRSession keeps the session cached so repeated poll/confirm
+// requests continue returning the sanitized HTTP 422 refusal until TTL expiry,
+// while releasing its unused device subscription immediately.
+func (a *App) retireCallbackFailedQRSession(login *qrLoginSession) {
+	if login == nil {
+		return
+	}
+	var unusedProduct, unusedGUID string
+	login.mu.Lock()
+	login.callbackRejected = true
+	if login.Session != nil && login.Session.Credentials == nil && login.Session.ClientGUID != "" {
+		unusedProduct = login.Session.Product
+		unusedGUID = login.Session.ClientGUID
+	}
+	login.mu.Unlock()
 	if unusedGUID != "" {
 		a.releaseUnusedDeviceSubscription(context.Background(), unusedProduct, unusedGUID)
 	}

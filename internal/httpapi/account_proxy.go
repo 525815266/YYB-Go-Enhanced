@@ -68,8 +68,9 @@ type qrLoginSession struct {
 	// depend on the QR cache directory being writable in a container.
 	ImageBytes []byte
 	// mu serializes cancellation with the final account write in confirm.
-	mu        sync.Mutex
-	cancelled bool
+	mu               sync.Mutex
+	cancelled        bool
+	callbackRejected bool
 }
 
 type accountProxyLease struct {

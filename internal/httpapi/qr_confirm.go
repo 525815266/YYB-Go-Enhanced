@@ -13,6 +13,19 @@ import (
 	"yyb_go/internal/qr"
 )
 
+func isTerminalCallbackError(err error) bool {
+	var callback *qr.AppstoreCallbackError
+	if errors.As(err, &callback) {
+		return true
+	}
+	var gaCallback *gameassist.CallbackError
+	if errors.As(err, &gaCallback) {
+		return true
+	}
+	var gaRejected *gameassist.ExchangeRejectedError
+	return errors.As(err, &gaRejected)
+}
+
 func writeCallbackError(w http.ResponseWriter, err error) bool {
 	var callback *qr.AppstoreCallbackError
 	if errors.As(err, &callback) {

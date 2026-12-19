@@ -124,14 +124,44 @@ func TestResolveAppstoreDeviceUsesRealQimeiWithPerAccountGUID(t *testing.T) {
 	}
 }
 
+func TestCurrentAppstoreProfileIgnoresLegacyAndNonPCEnv(t *testing.T) {
+	clearAppstoreProfileEnv(t)
+	const nonPCQimei36 = "7e352738b42accde0cbc6712100016b1ac0f"
+	for _, tc := range []struct {
+		name string
+		val  string
+	}{
+		{name: "legacy-shared", val: legacySharedQimei36},
+		{name: "non-pc-1000", val: nonPCQimei36},
+		{name: "malformed", val: "not-a-valid-qimei"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(envAppstoreQimei36, tc.val)
+			if got := currentAppstoreProfile(); got.Qimei36 != "" {
+				t.Fatalf("currentAppstoreProfile(%q) = %+v, want zero value", tc.val, got)
+			}
+		})
+	}
+	setAppstoreProfileEnv(t)
+	if got := currentAppstoreProfile(); got.Qimei36 != testRealQimei36 {
+		t.Fatalf("valid PC profile qimei36 = %q, want %q", got.Qimei36, testRealQimei36)
+	}
+}
+
 func TestEffectiveAppstoreQimei36FallsBackWithoutProfile(t *testing.T) {
 	clearAppstoreProfileEnv(t)
-	const guid = "3fe3a92a0f5c32debd8dc2f8df1c2192"
+	const (
+		guid         = "3fe3a92a0f5c32debd8dc2f8df1c2192"
+		nonPCQimei36 = "7e352738b42accde0cbc6712100016b1ac0f"
+	)
 	if got := EffectiveAppstoreQimei36(guid, ""); got != DerivedAppstoreQimei36(guid) {
 		t.Fatalf("empty bound qimei = %q", got)
 	}
 	if got := EffectiveAppstoreQimei36(guid, legacySharedQimei36); got != DerivedAppstoreQimei36(guid) {
 		t.Fatalf("legacy bound qimei = %q", got)
+	}
+	if got := EffectiveAppstoreQimei36(guid, nonPCQimei36); got != DerivedAppstoreQimei36(guid) {
+		t.Fatalf("non-PC bound qimei = %q", got)
 	}
 	if got := EffectiveAppstoreQimei36(guid, testRealQimei36); got != testRealQimei36 {
 		t.Fatalf("bound qimei = %q", got)
