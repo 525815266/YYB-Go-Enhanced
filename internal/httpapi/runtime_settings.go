@@ -26,14 +26,14 @@ const (
 // env-only on purpose.
 
 type runtimeSettingsIn struct {
-	MinGapMS             *int64 `json:"code_min_gap_ms"`
-	MaxWaitMS            *int64 `json:"code_max_wait_ms"`
-	LoginBudget          *int64 `json:"login_budget"`
-	LoginWindowMS        *int64 `json:"login_window_ms"`
-	FreshWindowMS        *int64 `json:"fresh_session_window_ms"`
-	RecoveryCooldownMS   *int64 `json:"recovery_cooldown_ms"`
-	DynamicDenyEnabled   *bool  `json:"dynamic_deny_enabled"`
-	DynamicDenyThreshold *int64 `json:"dynamic_deny_threshold"`
+	MinGapMS              *int64 `json:"code_min_gap_ms"`
+	MaxWaitMS             *int64 `json:"code_max_wait_ms"`
+	LoginBudget           *int64 `json:"login_budget"`
+	LoginWindowMS         *int64 `json:"login_window_ms"`
+	FreshWindowMS         *int64 `json:"fresh_session_window_ms"`
+	RecoveryCooldownMS    *int64 `json:"recovery_cooldown_ms"`
+	DynamicDenyEnabled    *bool  `json:"dynamic_deny_enabled"`
+	DynamicDenyThreshold  *int64 `json:"dynamic_deny_threshold"`
 	CodeBurstLimit        *int64 `json:"code_burst_limit"`
 	CodeBurstWindowMS     *int64 `json:"code_burst_window_ms"`
 	AppstorePingIntervalS *int64 `json:"appstore_ping_interval_s"`

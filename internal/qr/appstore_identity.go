@@ -45,9 +45,20 @@ func IsLegacySharedAppstoreQimei36(q string) bool {
 }
 
 var (
-	invalidAppstoreQimeiMu     sync.Mutex
-	lastInvalidAppstoreQimei   string
+	invalidAppstoreQimeiMu   sync.Mutex
+	lastInvalidAppstoreQimei string
 )
+
+// IsPCAppstoreQimei36 判断 qimei36 是否为 PC 端 cpt=1 渠道签发的 3000 型设备
+// 标识：36 位十六进制，第 25-28 位为类型段（"3000"=PC，"1000"=Web/移动端）。
+// 网关（pcyyb_oauth/subscribe）对非 PC 型 qimei36 直接返回 403。
+func IsPCAppstoreQimei36(q string) bool {
+	s := normalizeAppstoreQimei36(q)
+	if len(s) != 36 {
+		return false
+	}
+	return s[24:28] == "3000"
+}
 
 // currentAppstoreProfile 读取环境变量中的真实设备标识；未配置或 qimei36 非法时返回零值。
 func currentAppstoreProfile() appstoreDeviceProfile {

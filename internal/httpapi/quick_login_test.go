@@ -292,6 +292,8 @@ func TestQQQuickSessionUsesRuntimeScopeAndRejectsWrongState(t *testing.T) {
 
 func TestQuickLoginAppstoreReusesPreparedDeviceIdentity(t *testing.T) {
 	t.Setenv("GIN_MODE", "test")
+	// 配置 PC 型设备画像，避免单元测试真实访问 snowflake 签发。
+	t.Setenv("YYB_APPSTORE_QIMEI36", "a1b2c3d4e5f6a1b2c3d4e5f630001b2c3d4e")
 
 	app, err := NewApp(Config{
 		ResourceRoot:   t.TempDir(),

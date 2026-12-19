@@ -41,7 +41,7 @@ func stubAppstoreRegister(t *testing.T) func() []string {
 func TestAppstoreDeviceNormalizationAndResolve(t *testing.T) {
 	const (
 		validGUID  = "3fe3a92a0f5c32debd8dc2f8df1c2192"
-		validQimei = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6"
+		validQimei = "a1b2c3d4e5f6a1b2c3d4e5f630001b2c3d4e" // PC 3000 型
 	)
 
 	gotGUID, err := normalizeAppstoreGUID(" 3FE3A92A-0F5C-32DE-BD8D-C2F8DF1C2192 ")
@@ -61,6 +61,7 @@ func TestAppstoreDeviceNormalizationAndResolve(t *testing.T) {
 	}
 
 	registered := stubAppstoreRegister(t)
+	stubMintPCQimei36(t)
 
 	// 1. 新账号每次分配独立 UUIDv4 并登记一次
 	dev1, err := resolveAppstoreDevice(context.Background(), "", "", appstoreDialOptions{}, true, false)
@@ -484,6 +485,7 @@ func useMockSubscribeServer(t *testing.T, addr string, tlsCfg *tls.Config) {
 func TestAppstoreDeviceRegisterDirectAndViaAuthenticatedProxies(t *testing.T) {
 	wsAddr, tlsCfg, frames := startMockSubscribeWSServer(t)
 	useMockSubscribeServer(t, wsAddr, tlsCfg)
+	stubMintPCQimei36(t)
 
 	t.Setenv("HTTPS_PROXY", "")
 	t.Setenv("https_proxy", "")

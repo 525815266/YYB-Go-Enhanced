@@ -115,10 +115,10 @@ func resolveAppstoreDevice(ctx context.Context, boundGUID, boundQimei string, op
 			return appstoreDevice{GUID: guid, Qimei36: profile.Qimei36}, nil
 		}
 		qimei36 := normalizeAppstoreQimei36(boundQimei)
-		// 旧共享 qimei36 已触发腾讯风控（多账号共用同一设备标识），
-		// 或账号缺少 qimei36 时：丢弃旧设备身份，重新分配独立的
-		// guid + qimei36，避免继续使用被风控的设备标识。
-		if qimei36 == "" || IsLegacySharedAppstoreQimei36(qimei36) {
+		// 以下情形丢弃旧设备标识，为账号既有 guid 重新签发独立 PC 型 qimei36：
+		//   - 缺失或旧共享值（已风控）；
+		//   - 非 PC 型（Web/安卓 1000 型，PC 网关直接 403）。
+		if qimei36 == "" || IsLegacySharedAppstoreQimei36(qimei36) || !IsPCAppstoreQimei36(qimei36) {
 			if offline {
 				newGUID, gerr := newAppstoreGUID()
 				if gerr != nil {
@@ -126,7 +126,8 @@ func resolveAppstoreDevice(ctx context.Context, boundGUID, boundQimei string, op
 				}
 				return appstoreDevice{GUID: newGUID, Qimei36: derivedQimei36(newGUID)}, nil
 			}
-			return mintAppstoreDevice(ctx, opts)
+			// 账号 guid 保持不变，仅为该 guid 签发独立的真实 PC 型 qimei36。
+			return mintAppstoreDeviceForGUID(ctx, guid, opts)
 		}
 		if ensureRegistered && !offline {
 			if err := registerExistingAppstoreGUID(ctx, guid, qimei36, opts); err != nil {
@@ -145,7 +146,7 @@ func resolveAppstoreDevice(ctx context.Context, boundGUID, boundQimei string, op
 		}
 		return appstoreDevice{GUID: guid, Qimei36: EffectiveAppstoreQimei36(guid, "")}, nil
 	}
-	return mintAppstoreDevice(ctx, opts)
+	return mintAppstoreDeviceForGUID(ctx, "", opts)
 }
 
 func registerExistingAppstoreGUID(ctx context.Context, guid, qimei36 string, opts appstoreDialOptions) error {
@@ -173,36 +174,71 @@ func registerExistingAppstoreGUID(ctx context.Context, guid, qimei36 string, opt
 	return fmt.Errorf("登记应用宝设备 guid 失败: %w", lastErr)
 }
 
+// mintAppstoreDevice 为新账号签发整套设备身份：每账号独立 guid + 真实 PC 型 qimei36。
 func mintAppstoreDevice(ctx context.Context, opts appstoreDialOptions) (appstoreDevice, error) {
+	return mintAppstoreDeviceForGUID(ctx, "", opts)
+}
+
+// mintAppstoreDeviceForGUID 为指定账号 guid 签发独立 qimei36 并完成订阅登记：
+//   - qimei36 通过 snowflake cpt=1 注册签发（画像绑定该 guid，服务端按 guid
+//     落库，同一 guid 重签稳定返回同一枚 qimei36）；
+//   - guid 为空时生成新的独立 UUIDv4（绝不跨账号共享设备身份）；
+//   - 签发或登记失败时整体重试；派生假 qimei36 已被网关拒绝（-107），
+//     因此签发失败直接返回错误，不再回退。
+func mintAppstoreDeviceForGUID(ctx context.Context, guid string, opts appstoreDialOptions) (appstoreDevice, error) {
 	if opts.Timeout <= 0 {
 		opts.Timeout = appstoreRegisterTimeout
+	}
+	if guid != "" {
+		normalized, err := normalizeAppstoreGUID(guid)
+		if err != nil {
+			return appstoreDevice{}, err
+		}
+		guid = normalized
 	}
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return appstoreDevice{}, fmt.Errorf("登记应用宝设备 guid 失败: %w", err)
+			return appstoreDevice{}, fmt.Errorf("签发应用宝设备身份失败: %w", err)
 		}
-		guid, err := newAppstoreGUID()
-		if err != nil {
-			return appstoreDevice{}, fmt.Errorf("生成设备 guid 失败: %w", err)
+		dev, err := mintAppstoreDeviceAttempt(ctx, guid, opts)
+		if err == nil {
+			return dev, nil
 		}
-		// 每账号独立 guid；qimei36 优先使用配置的真实设备值（YYB_APPSTORE_QIMEI36），
-		// 未配置时按 guid 派生账号独立值，绝不跨账号硬编码共享。
-		qimei36 := EffectiveAppstoreQimei36(guid, "")
-		if err := registerAppstoreGUIDFn(ctx, guid, qimei36, opts); err == nil {
-			return appstoreDevice{GUID: guid, Qimei36: qimei36}, nil
-		} else {
-			lastErr = err
-		}
+		lastErr = err
 		if attempt == 0 {
 			select {
 			case <-time.After(300 * time.Millisecond):
 			case <-ctx.Done():
-				return appstoreDevice{}, fmt.Errorf("登记应用宝设备 guid 失败: %w", ctx.Err())
+				return appstoreDevice{}, fmt.Errorf("签发应用宝设备身份失败: %w", ctx.Err())
 			}
 		}
 	}
-	return appstoreDevice{}, fmt.Errorf("登记应用宝设备 guid 失败: %w", lastErr)
+	return appstoreDevice{}, fmt.Errorf("签发应用宝设备身份失败: %w", lastErr)
+}
+
+func mintAppstoreDeviceAttempt(ctx context.Context, guid string, opts appstoreDialOptions) (appstoreDevice, error) {
+	if guid == "" {
+		newGUID, err := newAppstoreGUID()
+		if err != nil {
+			return appstoreDevice{}, fmt.Errorf("生成设备 guid 失败: %w", err)
+		}
+		guid = newGUID
+	}
+	// 配置了 YYB_APPSTORE_QIMEI36 时沿用真实设备值（guid 仍保持账号独立）；
+	// 未配置时通过 snowflake 为该 guid 签发独立 PC 型 qimei36。
+	qimei36 := realAppstoreQimei36()
+	if qimei36 == "" {
+		minted, err := mintPCQimei36Fn(ctx, guid, qimeiProxyHTTPClient(opts.ProxyValue, opts.Timeout))
+		if err != nil {
+			return appstoreDevice{}, err
+		}
+		qimei36 = minted.Qimei36
+	}
+	if err := registerAppstoreGUIDFn(ctx, guid, qimei36, opts); err != nil {
+		return appstoreDevice{}, err
+	}
+	return appstoreDevice{GUID: guid, Qimei36: qimei36}, nil
 }
 
 func dialAppstoreSubscribe(ctx context.Context, u *url.URL, opts appstoreDialOptions) (net.Conn, error) {

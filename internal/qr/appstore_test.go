@@ -317,7 +317,7 @@ func TestQuickAppstoreLoginSendsRequiredCallbackHeaders(t *testing.T) {
 
 	const (
 		bound      = "3fe3a92a0f5c32debd8dc2f8df1c2192"
-		boundQimei = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6"
+		boundQimei = "a1b2c3d4e5f6a1b2c3d4e5f630001b2c3d4e" // PC 3000 型
 	)
 	resBound, err := c.GetLoginBufferFromCodeForProductDevice(context.Background(), "quick-code-2", "appstore", bound, bound, boundQimei)
 	if err != nil {

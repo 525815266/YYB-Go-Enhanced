@@ -34,10 +34,10 @@ func TestPublicOAuthReturnsAuthorizationURL(t *testing.T) {
 	var response struct {
 		Code int `json:"code"`
 		Data struct {
-			FullURL string  `json:"full_url"`
-			State   string  `json:"state"`
-			Code    *string `json:"code"`
-			NextStep string `json:"next_step"`
+			FullURL  string  `json:"full_url"`
+			State    string  `json:"state"`
+			Code     *string `json:"code"`
+			NextStep string  `json:"next_step"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
