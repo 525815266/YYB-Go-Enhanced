@@ -393,7 +393,7 @@ func buildAppstoreQimeiProfile(guid string) []byte {
 	pb = qimeiAppendFieldString(pb, 41, diskBytes)
 	pb = qimeiAppendFieldString(pb, 42, strings.Join(adapters, ";")+";")
 	pb = qimeiAppendFieldString(pb, 43, "NVMe "+disk.Name)
-	pb = qimeiAppendFieldString(pb, 44, fmt.Sprintf("%d", 100000000000000000+rng.Intn(89999999999999999)))
+	pb = qimeiAppendFieldString(pb, 44, fmt.Sprintf("%d", int64(100000000000000000)+rng.Int63n(89999999999999999)))
 	pb = qimeiAppendFieldString(pb, 45, strings.Join(ks, ";")+";")
 	pb = qimeiAppendFieldString(pb, 48, fmt.Sprintf("192.168.%d.%d", 0+rng.Intn(32), 2+rng.Intn(250)))
 	pb = qimeiAppendFieldVarint(pb, 49, 2)
