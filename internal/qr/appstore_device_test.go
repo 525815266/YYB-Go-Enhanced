@@ -41,7 +41,7 @@ func stubAppstoreRegister(t *testing.T) func() []string {
 func TestAppstoreDeviceNormalizationAndResolve(t *testing.T) {
 	const (
 		validGUID  = "3fe3a92a0f5c32debd8dc2f8df1c2192"
-		validQimei = "40c13e04ccc4ffd286e095a9300015718618"
+		validQimei = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6"
 	)
 
 	gotGUID, err := normalizeAppstoreGUID(" 3FE3A92A-0F5C-32DE-BD8D-C2F8DF1C2192 ")

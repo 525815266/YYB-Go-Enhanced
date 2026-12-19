@@ -118,6 +118,69 @@ func EnsureAccountDeviceSubscription(ctx context.Context, product, guid, qimei, 
 	return appstoreSubscriptions.ensure(ctx, channel, normalized, normalizeAppstoreQimei36(qimei), opts)
 }
 
+// DesiredDeviceSubscription 描述对账周期内某个应保持在线的设备订阅。
+type DesiredDeviceSubscription struct {
+	Product        string
+	GUID           string
+	Qimei36        string
+	ProxyValue     string
+	FallbackDirect bool
+}
+
+// DeviceSubscriptionKey 返回订阅注册表使用的渠道+设备 key。
+func DeviceSubscriptionKey(product, guid string) (string, bool) {
+	channel, ok := subscribeChannelForProduct(product)
+	if !ok {
+		return "", false
+	}
+	normalized, err := normalizeAppstoreGUID(guid)
+	if err != nil {
+		return "", false
+	}
+	return channel + ":" + normalized, true
+}
+
+// ReconcileDeviceSubscriptions 将内存中的订阅集合收敛至 desired 与 keepKeys 的并集：
+// - desired 中缺失或配置变更的条目会在后台启动/重建，且初次连接失败不会销毁对象（保持退避自愈）；
+// - keepKeys 保留尚未落库的在途扫码/快捷登录会话订阅；
+// - 不在两者之内的孤儿订阅会被停止并移除。
+func ReconcileDeviceSubscriptions(desired []DesiredDeviceSubscription, keepKeys map[string]struct{}) {
+	validKeys := make(map[string]struct{}, len(desired)+len(keepKeys))
+	for k := range keepKeys {
+		validKeys[k] = struct{}{}
+	}
+	for _, item := range desired {
+		channel, ok := subscribeChannelForProduct(item.Product)
+		if !ok {
+			continue
+		}
+		normalized, err := normalizeAppstoreGUID(item.GUID)
+		if err != nil {
+			continue
+		}
+		key := channel + ":" + normalized
+		validKeys[key] = struct{}{}
+		opts := appstoreDialOptions{
+			ProxyValue:     strings.TrimSpace(item.ProxyValue),
+			FallbackDirect: item.FallbackDirect,
+			Timeout:        appstoreRegisterTimeout,
+		}
+		appstoreSubscriptions.acquire(key, channel, normalized, normalizeAppstoreQimei36(item.Qimei36), opts)
+	}
+	appstoreSubscriptions.mu.Lock()
+	var stale []*appstoreSubscription
+	for k, s := range appstoreSubscriptions.subs {
+		if _, keep := validKeys[k]; !keep {
+			delete(appstoreSubscriptions.subs, k)
+			stale = append(stale, s)
+		}
+	}
+	appstoreSubscriptions.mu.Unlock()
+	for _, s := range stale {
+		s.stop()
+	}
+}
+
 // StopDeviceSubscription 停止并移除指定设备标识对应的订阅守护连接。
 func StopDeviceSubscription(product, guid string) {
 	channel, ok := subscribeChannelForProduct(product)
@@ -285,6 +348,7 @@ func (r *appstoreSubscriptionRegistry) acquire(key, channel, guid, qimei string,
 		channel:    channel,
 		guid:       guid,
 		qimei:      qimei,
+		cookieSig:  appstoreSubscriptionCookieSig(channel, guid, qimei),
 		opts:       opts,
 		ctx:        runCtx,
 		cancel:     cancel,
@@ -341,6 +405,7 @@ type appstoreSubscription struct {
 	channel   string
 	guid      string
 	qimei     string
+	cookieSig string
 	opts      appstoreDialOptions
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -360,13 +425,32 @@ type appstoreSubscription struct {
 	lastErr    string
 }
 
+func appstoreSubscriptionCookieSig(channel, guid, qimei string) string {
+	if channel == subscribeChannelSyzs {
+		return "guid=" + guid + ";qimei36=" + qimei
+	}
+	cookies := appstoreDeviceCookies(guid, qimei)
+	parts := make([]string, 0, len(cookies))
+	for _, c := range cookies {
+		parts = append(parts, c.Name+"="+c.Value)
+	}
+	return strings.Join(parts, ";")
+}
+
 func (s *appstoreSubscription) needsReplacement(qimei string, opts appstoreDialOptions) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.opts.ProxyValue != opts.ProxyValue || s.opts.FallbackDirect != opts.FallbackDirect {
 		return true
 	}
+	effectiveQimei := qimei
+	if effectiveQimei == "" {
+		effectiveQimei = s.qimei
+	}
 	if qimei != "" && s.qimei != qimei {
+		return true
+	}
+	if s.cookieSig != appstoreSubscriptionCookieSig(s.channel, s.guid, effectiveQimei) {
 		return true
 	}
 	return false
@@ -535,7 +619,16 @@ func (s *appstoreSubscription) session() (connected bool) {
 	}
 	_ = conn.SetDeadline(time.Time{})
 
-	br, err := wsHandshake(conn, u, appstoreHandshakeTimeout)
+	// wss 握手携带与回调一致的设备身份：guid 每账号独立；
+	// 配置了真实设备 qimei36 时同时携带配套灯塔 Cookie 与 yybClient-id。
+	handshakeCookies := appstoreDeviceCookies(s.guid, s.qimei)
+	if s.channel == subscribeChannelSyzs {
+		handshakeCookies = []appstoreDeviceCookie{
+			{Name: "guid", Value: s.guid},
+			{Name: "qimei36", Value: s.qimei},
+		}
+	}
+	br, err := wsHandshake(conn, u, appstoreHandshakeTimeout, handshakeCookies)
 	if err != nil {
 		_ = conn.Close()
 		s.recordErr(err)

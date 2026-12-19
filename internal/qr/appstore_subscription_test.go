@@ -141,7 +141,7 @@ func TestWSHandshakePreservesPipelinedServerFrames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	br, err := wsHandshake(cConn, u, 2*time.Second)
+	br, err := wsHandshake(cConn, u, 2*time.Second, nil)
 	if err != nil {
 		t.Fatalf("wsHandshake() error = %v", err)
 	}
@@ -182,5 +182,77 @@ func TestSubscriptionDetectsServerCloseImmediately(t *testing.T) {
 	sub.clearConnected(cConn)
 	if sub.isConnected() {
 		t.Fatal("expected subscription disconnected after clearConnected")
+	}
+}
+
+func TestReconcileDeviceSubscriptionsStartsKeepsAndPrunes(t *testing.T) {
+	wsAddr, tlsCfg, _ := startMockSubscribeWSServer(t)
+	useMockSubscribeServer(t, wsAddr, tlsCfg)
+	t.Cleanup(StopAllDeviceSubscriptions)
+
+	t.Setenv("HTTPS_PROXY", "")
+	t.Setenv("https_proxy", "")
+	t.Setenv("ALL_PROXY", "")
+	t.Setenv("all_proxy", "")
+	t.Setenv("NO_PROXY", "")
+
+	const (
+		keepGUID    = "11111111111141118111111111111111"
+		desiredGUID = "22222222222242228222222222222222"
+		orphanGUID  = "33333333333343338333333333333333"
+	)
+	if err := EnsureAccountDeviceSubscription(context.Background(), "appstore", keepGUID, "", "", false); err != nil {
+		t.Fatalf("seed keep subscription: %v", err)
+	}
+	if err := EnsureAccountDeviceSubscription(context.Background(), "appstore", orphanGUID, "", "", false); err != nil {
+		t.Fatalf("seed orphan subscription: %v", err)
+	}
+	keepKey, ok := DeviceSubscriptionKey("appstore", keepGUID)
+	if !ok {
+		t.Fatal("DeviceSubscriptionKey failed")
+	}
+	ReconcileDeviceSubscriptions(
+		[]DesiredDeviceSubscription{{Product: "appstore", GUID: desiredGUID}},
+		map[string]struct{}{keepKey: {}},
+	)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := LookupDeviceSubscription("appstore", desiredGUID); st != nil && st.Connected {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if st := LookupDeviceSubscription("appstore", desiredGUID); st == nil || !st.Connected {
+		t.Fatalf("desired subscription not connected: %+v", st)
+	}
+	if st := LookupDeviceSubscription("appstore", keepGUID); st == nil || !st.Connected {
+		t.Fatalf("keepKey subscription was unexpectedly stopped: %+v", st)
+	}
+	active, _, _, _ := SubscriptionSummary()
+	if active != 2 {
+		t.Fatalf("active subscriptions = %d, want 2 (desired + keepKey)", active)
+	}
+}
+
+func TestSubscriptionNeedsReplacementOnCookieProfileChange(t *testing.T) {
+	const (
+		guid  = "3fe3a92a0f5c32debd8dc2f8df1c2192"
+		qimei = "11223344556677889900aabb3000ccddeeff"
+	)
+	t.Setenv(envAppstoreQimei36, qimei)
+	t.Setenv(envAppstoreClientID, "00000000-1111-4222-8333-444444444444")
+	sub := &appstoreSubscription{
+		channel:   subscribeChannelAppstore,
+		guid:      guid,
+		qimei:     qimei,
+		cookieSig: appstoreSubscriptionCookieSig(subscribeChannelAppstore, guid, qimei),
+	}
+	if sub.needsReplacement(qimei, appstoreDialOptions{}) {
+		t.Fatal("unchanged cookie profile should not trigger replacement")
+	}
+	t.Setenv(envAppstoreClientID, "00000000-1111-4222-8333-555555555555")
+	if !sub.needsReplacement(qimei, appstoreDialOptions{}) {
+		t.Fatal("changed YYB_APPSTORE_CLIENT_ID should trigger replacement")
 	}
 }

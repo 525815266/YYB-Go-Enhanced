@@ -63,7 +63,10 @@ type Config struct {
 	IntegrationToken  string
 	// ProtocolToken protects the legacy /wx* and /wxapp/* automation routes
 	// when the service is reachable outside a trusted private network.
-	ProtocolToken   string
+	ProtocolToken string
+	// CORSAllowOrigins enables opt-in CORS (including OPTIONS preflight) on
+	// external protocol and health routes only; empty keeps same-origin policy.
+	CORSAllowOrigins []string
 	AdminUser       string
 	AdminPassword   string
 	CookieSecure    bool
@@ -449,12 +452,13 @@ func (a *App) Handler() http.Handler {
 	router.Any("/login", gin.WrapF(a.handleLogin))
 	router.Any("/register", gin.WrapF(a.handleRegister))
 	router.Any("/logout", gin.WrapF(a.handleLogout))
+	corsMW := a.protocolCORSMiddleware()
 	healthHandler := func(c *gin.Context) {
 		writeJSON(c.Writer, http.StatusOK, gin.H{"ok": true})
 	}
-	router.Any("/health", healthHandler)
+	router.Any("/health", corsMW, healthHandler)
 	// Compatibility for older copies of the public account cache checker.
-	router.Any("/healthz", healthHandler)
+	router.Any("/healthz", corsMW, healthHandler)
 	router.Use(func(c *gin.Context) {
 		if strings.HasPrefix(c.Request.URL.Path, "/static/") {
 			c.Header("Cache-Control", "no-cache")
@@ -464,7 +468,8 @@ func (a *App) Handler() http.Handler {
 	router.StaticFS("/static", http.Dir(a.resources.Static))
 	// Automation stays independent from browser sessions, but every protocol
 	// route (including QR subpaths) must pass the configured token gate first.
-	protocolRoutes := router.Group("", func(c *gin.Context) {
+	// Optional CORS runs before token auth so browser OPTIONS preflights succeed.
+	protocolRoutes := router.Group("", corsMW, func(c *gin.Context) {
 		if !a.authorizeProtocol(c.Writer, c.Request) {
 			c.Abort()
 			return
@@ -649,6 +654,17 @@ func (a *App) handleOpenAPI(w http.ResponseWriter, r *http.Request) {
 	writeRawJSON(w, http.StatusOK, openAPISpec)
 }
 
+// qrGenerationContext keeps request-scoped values but detaches QR generation
+// from client cancellation: navigating away from the scan page must not abort
+// device registration or QR image fetching already in progress.
+func qrGenerationContext(r *http.Request, timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(r.Context()), timeout)
+}
+
+func logQRGenerationFailure(r *http.Request, stage string, err error) {
+	log.Printf("qr: %s %s failed: %v", r.URL.Path, stage, err)
+}
+
 func (a *App) handleQRRoot(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/qr" && r.URL.Path != "/wx/qrcodeauth" {
 		writeError(w, http.StatusNotFound, "qr session not found")
@@ -669,7 +685,7 @@ func (a *App) handleQRRoot(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), a.cfg.RequestTimeout+35*time.Second)
+	ctx, cancel := qrGenerationContext(r, a.cfg.RequestTimeout+35*time.Second)
 	defer cancel()
 	normalizedBody, proxySpec, err := a.normalizeAccountProxyInput(ctx, body)
 	if err != nil {
@@ -678,17 +694,20 @@ func (a *App) handleQRRoot(w http.ResponseWriter, r *http.Request) {
 	}
 	client, resolvedProxy, err := a.qrClientForSpec(ctx, proxySpec)
 	if err != nil {
+		logQRGenerationFailure(r, "resolve proxy client", err)
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	if normalizedBody.ScanOnly && normalizedBody.ProviderProfileID != nil && normalizedBody.RegionCity != "" {
 		if err := a.verifyRegionalScanExit(ctx, resolvedProxy, normalizedBody); err != nil {
+			logQRGenerationFailure(r, "verify regional proxy exit", err)
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
 	}
 	img, err := client.GetQRCodeImageForProduct(ctx, product)
 	if err != nil {
+		logQRGenerationFailure(r, "generate QR image", err)
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -838,16 +857,22 @@ func (a *App) handleQR(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := a.claimScannedAccount(r, acc.ID); err != nil {
+			login.mu.Lock()
+			login.cancelled = true
+			login.mu.Unlock()
 			if !existed {
-				_ = a.db.DeleteAccount(r.Context(), acc.ID)
+				a.deleteFailedScannedAccount(r.Context(), acc)
 			}
 			writeError(w, http.StatusForbidden, err.Error())
 			return
 		}
 		if err := a.saveNewAccountProxy(r.Context(), acc.ID, existed, login.ProxyIn, login.ProxySpec); err != nil {
+			login.mu.Lock()
+			login.cancelled = true
+			login.mu.Unlock()
 			if !existed {
 				// Do not leave a phantom account when the optional proxy save fails.
-				_ = a.db.DeleteAccount(r.Context(), acc.ID)
+				a.deleteFailedScannedAccount(r.Context(), acc)
 			}
 			writeError(w, http.StatusInternalServerError, "保存账号代理失败: "+err.Error())
 			return
@@ -1328,6 +1353,57 @@ func (a *App) callWXApp(w http.ResponseWriter, r *http.Request, requirePayload b
 // authorizeProtocol is opt-in for backwards compatibility. When configured,
 // every automation request must carry the token; this prevents a public
 // YYB_SERVER address plus a numeric account id from being abused by scanners.
+func (a *App) protocolCORSMiddleware() gin.HandlerFunc {
+	allowAll := false
+	allowed := map[string]struct{}{}
+	for _, raw := range a.cfg.CORSAllowOrigins {
+		origin := strings.TrimRight(strings.TrimSpace(raw), "/")
+		if origin == "" {
+			continue
+		}
+		if origin == "*" {
+			allowAll = true
+			continue
+		}
+		allowed[strings.ToLower(origin)] = struct{}{}
+	}
+	return func(c *gin.Context) {
+		if !allowAll && len(allowed) == 0 {
+			c.Next()
+			return
+		}
+		origin := strings.TrimSpace(c.GetHeader("Origin"))
+		isPreflight := c.Request.Method == http.MethodOptions && c.GetHeader("Access-Control-Request-Method") != ""
+		var matchedOrigin string
+		switch {
+		case allowAll:
+			matchedOrigin = "*"
+		case origin != "":
+			if _, ok := allowed[strings.ToLower(strings.TrimRight(origin, "/"))]; ok {
+				matchedOrigin = origin
+			}
+		}
+		if matchedOrigin != "" {
+			c.Header("Access-Control-Allow-Origin", matchedOrigin)
+			if matchedOrigin != "*" {
+				c.Writer.Header().Add("Vary", "Origin")
+			}
+			c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Requested-With")
+			c.Header("Access-Control-Max-Age", "600")
+		}
+		if isPreflight {
+			if matchedOrigin != "" {
+				c.AbortWithStatus(http.StatusNoContent)
+			} else {
+				c.AbortWithStatus(http.StatusForbidden)
+			}
+			return
+		}
+		c.Next()
+	}
+}
+
 func (a *App) authorizeProtocol(w http.ResponseWriter, r *http.Request) bool {
 	expected := strings.TrimSpace(a.cfg.ProtocolToken)
 	if expected == "" {
@@ -1557,7 +1633,10 @@ func (a *App) releaseUnusedDeviceSubscription(ctx context.Context, product, guid
 	qr.StopDeviceSubscription(product, guid)
 }
 
-// StartDeviceSubscriptions 在后台为已有未过期且已绑定设备 guid 的账号恢复订阅心跳。
+var deviceSubReconcileInterval = 30 * time.Second
+
+// StartDeviceSubscriptions 在后台立即并周期性对账设备订阅守护集合，
+// 保证重启无网后退避自愈，并及时回收已过期/已删除/换设备账号留下的孤儿订阅。
 func (a *App) StartDeviceSubscriptions() {
 	if a.db == nil {
 		return
@@ -1575,55 +1654,124 @@ func (a *App) StartDeviceSubscriptions() {
 
 	go func() {
 		defer close(done)
-		accounts, err := a.db.ListAccounts(ctx)
-		if err != nil || ctx.Err() != nil {
+		a.reconcileDeviceSubscriptions(ctx)
+		ticker := time.NewTicker(deviceSubReconcileInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				a.reconcileDeviceSubscriptions(ctx)
+			}
+		}
+	}()
+}
+
+func (a *App) reconcileDeviceSubscriptions(ctx context.Context) {
+	if a.db == nil || ctx.Err() != nil {
+		return
+	}
+	a.pruneQR()
+	a.pruneQuickSessions()
+
+	accounts, err := a.db.ListAccounts(ctx)
+	if err != nil || ctx.Err() != nil {
+		return
+	}
+	keepKeys := map[string]struct{}{}
+	desired := make([]qr.DesiredDeviceSubscription, 0, len(accounts))
+	for _, acc := range accounts {
+		if ctx.Err() != nil {
 			return
 		}
-		sem := make(chan struct{}, 4)
-		var wg sync.WaitGroup
-	accountsLoop:
-		for _, acc := range accounts {
-			if ctx.Err() != nil {
-				break accountsLoop
-			}
-			if acc == nil || accountStatus(acc) == "expired" || acc.Credentials == nil {
-				continue
-			}
-			product := acc.ScanProduct()
-			if product != "appstore" && product != "gameassist" {
-				continue
-			}
-			guid, _ := acc.Credentials["device_guid"].(string)
-			guid = strings.TrimSpace(guid)
-			if guid == "" {
-				continue
-			}
-			qimei, _ := acc.Credentials["device_qimei36"].(string)
-			if product == "appstore" {
-				// 应用宝启动恢复统一使用当前配置的设备 qimei36。
-				qimei = qr.RealAppstoreQimei36()
-			}
-			if setting, serr := a.db.AccountProxySettingOrDefault(ctx, acc.ID); serr == nil && setting.Mode == "api" {
-				continue
-			}
-			proxyValue, fallbackDirect, perr := a.resolveWXAppProxy(ctx, acc.ID)
-			if perr != nil {
-				continue
-			}
-			select {
-			case sem <- struct{}{}:
-			case <-ctx.Done():
-				break accountsLoop
-			}
-			wg.Add(1)
-			go func(product, guid, qimei, proxyValue string, fallbackDirect bool) {
-				defer wg.Done()
-				defer func() { <-sem }()
-				_ = qr.EnsureAccountDeviceSubscription(ctx, product, guid, qimei, proxyValue, fallbackDirect)
-			}(product, guid, qimei, proxyValue, fallbackDirect)
+		if acc == nil || accountStatus(acc) == "expired" || acc.Credentials == nil {
+			continue
 		}
-		wg.Wait()
-	}()
+		product := acc.ScanProduct()
+		if product != "appstore" && product != "gameassist" {
+			continue
+		}
+		guid, _ := acc.Credentials["device_guid"].(string)
+		guid = strings.TrimSpace(guid)
+		if guid == "" {
+			continue
+		}
+		key, ok := qr.DeviceSubscriptionKey(product, guid)
+		if !ok {
+			continue
+		}
+		if setting, serr := a.db.AccountProxySettingOrDefault(ctx, acc.ID); serr == nil && setting.Mode == "api" {
+			continue
+		}
+		// Always mark the account's key as referenced before resolving its proxy,
+		// so a temporary proxy lookup failure only skips reconnect instead of evicting it.
+		keepKeys[key] = struct{}{}
+		qimei, _ := acc.Credentials["device_qimei36"].(string)
+		if product == "appstore" {
+			qimei = qr.EffectiveAppstoreQimei36(guid, qimei)
+		}
+		proxyValue, fallbackDirect, perr := a.resolveWXAppProxy(ctx, acc.ID)
+		if perr != nil {
+			continue
+		}
+		desired = append(desired, qr.DesiredDeviceSubscription{
+			Product:        product,
+			GUID:           guid,
+			Qimei36:        qimei,
+			ProxyValue:     proxyValue,
+			FallbackDirect: fallbackDirect,
+		})
+	}
+
+	a.mu.Lock()
+	qrSnapshot := make([]*qrLoginSession, 0, len(a.qrSessions))
+	for _, login := range a.qrSessions {
+		qrSnapshot = append(qrSnapshot, login)
+	}
+	quickSnapshot := make([]quickLoginSession, 0, len(a.quickSessions))
+	for _, qs := range a.quickSessions {
+		quickSnapshot = append(quickSnapshot, qs)
+	}
+	a.mu.Unlock()
+
+	for _, login := range qrSnapshot {
+		if login == nil || login.Session == nil || login.Session.Age() > a.cfg.QRSessionTTL {
+			continue
+		}
+		login.mu.Lock()
+		cancelled := login.cancelled
+		login.mu.Unlock()
+		if cancelled {
+			continue
+		}
+		if key, ok := qr.DeviceSubscriptionKey(login.Session.Product, login.Session.ClientGUID); ok {
+			keepKeys[key] = struct{}{}
+		}
+	}
+	for _, qs := range quickSnapshot {
+		if time.Since(qs.CreatedAt) > a.cfg.QRSessionTTL {
+			continue
+		}
+		if key, ok := qr.DeviceSubscriptionKey(qs.Product, qs.DeviceGUID); ok {
+			keepKeys[key] = struct{}{}
+		}
+	}
+
+	qr.ReconcileDeviceSubscriptions(desired, keepKeys)
+}
+
+// deleteFailedScannedAccount removes a newly created account on rollback and releases its device subscription.
+func (a *App) deleteFailedScannedAccount(ctx context.Context, acc *store.WechatAccount) {
+	if acc == nil {
+		return
+	}
+	product := acc.ScanProduct()
+	guid, _ := acc.Credentials["device_guid"].(string)
+	_ = a.db.DeleteAccount(ctx, acc.ID)
+	if strings.TrimSpace(guid) != "" {
+		a.releaseUnusedDeviceSubscription(ctx, product, guid)
+	}
 }
 
 func (a *App) serveAvatar(w http.ResponseWriter, r *http.Request, acc *store.WechatAccount) {
@@ -1643,11 +1791,20 @@ func (a *App) serveAvatar(w http.ResponseWriter, r *http.Request, acc *store.Wec
 
 func (a *App) storeFromScan(ctx context.Context, loginBuffer string, creds protocol.LoginBufferCredentials, userInfo map[string]any, scanOnly ...bool) (*store.WechatAccount, error) {
 	openid := creds.OpenID
+	var oldProduct, oldGUID string
+	if prev, err := a.db.GetAccountByOpenID(ctx, openid); err == nil && prev != nil {
+		oldProduct = prev.ScanProduct()
+		oldGUID, _ = prev.Credentials["device_guid"].(string)
+		oldGUID = strings.TrimSpace(oldGUID)
+	}
 	nick := pickNickname(userInfo, creds.Nickname)
 	avatar := a.resolveAvatar(ctx, openid, userInfo)
 	status := "alive"
 	acc, err := a.db.UpsertAccount(ctx, openid, loginBuffer, stringPtrMaybe(nick), stringPtrMaybe(nick), stringPtrMaybe(avatar), userInfo, creds.ToMapForScan(), &status, scanOnly...)
 	if err == nil {
+		if oldGUID != "" && (oldProduct != acc.ScanProduct() || !strings.EqualFold(oldGUID, strings.TrimSpace(creds.DeviceGUID))) {
+			a.releaseUnusedDeviceSubscription(ctx, oldProduct, oldGUID)
+		}
 		if len(scanOnly) > 0 && scanOnly[0] {
 			a.invalidateProxyLease(acc.ID)
 			a.clearKeepAliveRetry(acc.ID)

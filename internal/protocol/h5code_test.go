@@ -124,3 +124,77 @@ func TestH5OAuthRedirectRef(t *testing.T) {
 		t.Fatalf("redirect ref mismatch: %s", ref)
 	}
 }
+
+func TestH5A8KeyFullURLSchemeValidation(t *testing.T) {
+	buildReply := func(full string) []byte {
+		out := pbLen(1, pbVar(1, 0))
+		return append(out, pbLen(2, []byte(full))...)
+	}
+	for _, tc := range []struct {
+		name     string
+		full     string
+		callback string
+		state    string
+		wantOK   bool
+	}{
+		{
+			name:     "accepts matching http callback",
+			full:     "http://example.com/h5/index?code=abc123&state=STATE",
+			callback: "http://example.com/h5/index",
+			state:    "STATE",
+			wantOK:   true,
+		},
+		{
+			name:     "accepts matching https callback",
+			full:     "https://example.com/h5/index?code=abc123&state=STATE",
+			callback: "https://example.com/h5/index",
+			state:    "STATE",
+			wantOK:   true,
+		},
+		{
+			name:     "accepts https weixin authorize",
+			full:     "https://open.weixin.qq.com/connect/oauth2/authorize?state=STATE",
+			callback: "http://example.com/h5/index",
+			state:    "STATE",
+			wantOK:   true,
+		},
+		{
+			name:     "rejects http weixin authorize",
+			full:     "http://open.weixin.qq.com/connect/oauth2/authorize?state=STATE",
+			callback: "http://example.com/h5/index",
+			state:    "STATE",
+			wantOK:   false,
+		},
+		{
+			name:     "rejects scheme downgrade from https callback",
+			full:     "http://example.com/h5/index?code=abc123&state=STATE",
+			callback: "https://example.com/h5/index",
+			state:    "STATE",
+			wantOK:   false,
+		},
+		{
+			name:     "rejects unsupported scheme",
+			full:     "ftp://example.com/h5/index?code=abc123&state=STATE",
+			callback: "ftp://example.com/h5/index",
+			state:    "STATE",
+			wantOK:   false,
+		},
+		{
+			name:     "rejects userinfo",
+			full:     "http://user@example.com/h5/index?code=abc123&state=STATE",
+			callback: "http://example.com/h5/index",
+			state:    "STATE",
+			wantOK:   false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := h5A8KeyFullURL(buildReply(tc.full), tc.state, tc.callback)
+			if tc.wantOK && (err != nil || got != tc.full) {
+				t.Fatalf("h5A8KeyFullURL() = (%q, %v), want (%q, nil)", got, err, tc.full)
+			}
+			if !tc.wantOK && err == nil {
+				t.Fatalf("h5A8KeyFullURL() unexpectedly accepted %q", tc.full)
+			}
+		})
+	}
+}

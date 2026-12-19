@@ -95,10 +95,13 @@ func h5A8KeyFullURL(reply []byte, state, callback string) (string, error) {
 	}
 	full := string(fields[2].b)
 	u, err := url.Parse(full)
-	if err != nil || u.Scheme != "https" || u.User != nil {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
+		if u != nil {
+			fmt.Printf("yyb-h5a8key: unexpected auth url scheme=%s host=%s path=%s\n", u.Scheme, u.Host, u.Path)
+		}
 		return "", errors.New("h5 a8key: unexpected authorization URL")
 	}
-	if u.Host == "open.weixin.qq.com" && u.Path == "/connect/oauth2/authorize" && u.Query().Get("state") == state {
+	if u.Scheme == "https" && u.Host == "open.weixin.qq.com" && u.Path == "/connect/oauth2/authorize" && u.Query().Get("state") == state {
 		return full, nil
 	}
 	if cb, cbErr := url.Parse(callback); cbErr == nil && u.Scheme == cb.Scheme && u.Host == cb.Host && u.Path == cb.Path && u.Query().Get("state") == state && u.Query().Get("code") != "" {
@@ -197,7 +200,7 @@ func (p *Pool) requestH5OAuthCodeA8Key(ctx context.Context, st WmpfSession, appI
 		return nil, &H5AuthorizationAttemptError{Cause: errors.New("h5 a8key: authorization URL unparsable")}
 	}
 	var code string
-	if parsedFull.Host == "open.weixin.qq.com" {
+	if parsedFull.Scheme == "https" && parsedFull.Host == "open.weixin.qq.com" {
 		code, err = p.h5A8KeyAuthorizeWeb(ctx, full, auth, callback)
 	} else {
 		// Silent authorization: A8Key already resolved the callback with code.

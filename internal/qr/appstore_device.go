@@ -104,8 +104,30 @@ func resolveAppstoreDevice(ctx context.Context, boundGUID, boundQimei string, op
 		if err != nil {
 			return appstoreDevice{}, err
 		}
-		// 使用统一的应用宝设备 qimei36。
-		qimei36 := realAppstoreQimei36()
+		// 配置了真实设备 qimei36 时：保留账号独立 guid，统一使用该设备的
+		// qimei36 与配套灯塔 Cookie（见 appstoreDeviceCookies）。
+		if profile := currentAppstoreProfile(); profile.Qimei36 != "" {
+			if ensureRegistered && !offline {
+				if err := registerExistingAppstoreGUID(ctx, guid, profile.Qimei36, opts); err != nil {
+					return appstoreDevice{}, err
+				}
+			}
+			return appstoreDevice{GUID: guid, Qimei36: profile.Qimei36}, nil
+		}
+		qimei36 := normalizeAppstoreQimei36(boundQimei)
+		// 旧共享 qimei36 已触发腾讯风控（多账号共用同一设备标识），
+		// 或账号缺少 qimei36 时：丢弃旧设备身份，重新分配独立的
+		// guid + qimei36，避免继续使用被风控的设备标识。
+		if qimei36 == "" || IsLegacySharedAppstoreQimei36(qimei36) {
+			if offline {
+				newGUID, gerr := newAppstoreGUID()
+				if gerr != nil {
+					return appstoreDevice{}, fmt.Errorf("生成设备 guid 失败: %w", gerr)
+				}
+				return appstoreDevice{GUID: newGUID, Qimei36: derivedQimei36(newGUID)}, nil
+			}
+			return mintAppstoreDevice(ctx, opts)
+		}
 		if ensureRegistered && !offline {
 			if err := registerExistingAppstoreGUID(ctx, guid, qimei36, opts); err != nil {
 				return appstoreDevice{}, err
@@ -121,7 +143,7 @@ func resolveAppstoreDevice(ctx context.Context, boundGUID, boundQimei string, op
 		if err != nil {
 			return appstoreDevice{}, fmt.Errorf("生成设备 guid 失败: %w", err)
 		}
-		return appstoreDevice{GUID: guid, Qimei36: realAppstoreQimei36()}, nil
+		return appstoreDevice{GUID: guid, Qimei36: EffectiveAppstoreQimei36(guid, "")}, nil
 	}
 	return mintAppstoreDevice(ctx, opts)
 }
@@ -164,7 +186,9 @@ func mintAppstoreDevice(ctx context.Context, opts appstoreDialOptions) (appstore
 		if err != nil {
 			return appstoreDevice{}, fmt.Errorf("生成设备 guid 失败: %w", err)
 		}
-		qimei36 := realAppstoreQimei36()
+		// 每账号独立 guid；qimei36 优先使用配置的真实设备值（YYB_APPSTORE_QIMEI36），
+		// 未配置时按 guid 派生账号独立值，绝不跨账号硬编码共享。
+		qimei36 := EffectiveAppstoreQimei36(guid, "")
 		if err := registerAppstoreGUIDFn(ctx, guid, qimei36, opts); err == nil {
 			return appstoreDevice{GUID: guid, Qimei36: qimei36}, nil
 		} else {
@@ -236,7 +260,7 @@ func dialAppstoreSubscribe(ctx context.Context, u *url.URL, opts appstoreDialOpt
 	return conn, nil
 }
 
-func wsHandshake(conn net.Conn, u *url.URL, timeout time.Duration) (*bufio.Reader, error) {
+func wsHandshake(conn net.Conn, u *url.URL, timeout time.Duration, cookies []appstoreDeviceCookie) (*bufio.Reader, error) {
 	keyBytes := make([]byte, 16)
 	if _, err := rand.Read(keyBytes); err != nil {
 		return nil, err
@@ -247,13 +271,22 @@ func wsHandshake(conn net.Conn, u *url.URL, timeout time.Duration) (*bufio.Reade
 	if strings.Contains(u.Path, "/syzs/") {
 		ua = gameassist.CefViewUserAgent
 	}
+	cookieHeader := ""
+	if len(cookies) > 0 {
+		parts := make([]string, 0, len(cookies))
+		for _, c := range cookies {
+			parts = append(parts, c.Name+"="+c.Value)
+		}
+		cookieHeader = "Cookie: " + strings.Join(parts, "; ") + "\r\n"
+	}
 	req := "GET " + u.RequestURI() + " HTTP/1.1\r\n" +
 		"Host: " + u.Host + "\r\n" +
 		"Upgrade: websocket\r\n" +
 		"Connection: Upgrade\r\n" +
 		"Sec-WebSocket-Key: " + key + "\r\n" +
 		"Sec-WebSocket-Version: 13\r\n" +
-		"User-Agent: " + ua + "\r\n\r\n"
+		"User-Agent: " + ua + "\r\n" +
+		cookieHeader + "\r\n"
 	if err := conn.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
 		return nil, fmt.Errorf("发送握手失败: %w", err)
 	}

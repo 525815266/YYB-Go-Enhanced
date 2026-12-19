@@ -217,9 +217,27 @@ YYB_ENABLE_PC_LOGIN=false
 YYB_APPSTORE_PING_INTERVAL=300s
 # 心跳响应超时，默认 15s，允许 3s~120s
 YYB_APPSTORE_PING_TIMEOUT=15s
-# 可选：自定义应用宝渠道设备 qimei36（留空使用内置默认值）
+# 可选：显式指定自有设备的 qimei36（36 位十六进制）与配套标识覆盖
 # YYB_APPSTORE_QIMEI36=
+# YYB_APPSTORE_CLIENT_ID=
+# YYB_APPSTORE_QIMEI_UUID42=
+# YYB_APPSTORE_QIMEI_FINGERPRINT=
+# YYB_APPSTORE_QIMEI_H38=
+# YYB_APPSTORE_QIMEI_Q36=
 ```
+
+> 当 `YYB_APPSTORE_QIMEI36` 填错格式时，服务端会记录一次告警日志并忽略该覆盖值。
+
+## 对外接口跨域配置（#213）
+
+默认关闭跨域（保持同源策略）。如需在第三方前端网页（如 Vue）中直接调用 `/wx/*`、`/wxapp/*`、`/health` 等对外接口，可通过以下环境变量按需开启：
+
+```dotenv
+# 允许的 Origin（逗号分隔），例如 https://app.example.com,http://localhost:5173；或设为 * 放行全部来源
+YYB_CORS_ALLOW_ORIGINS=
+```
+
+安全边界说明：该开关**仅**作用于 `/wx/*`、`/wxapp/*`、`/health`、`/healthz`（并在令牌校验前响应 `OPTIONS` 预检请求），不会为 Web 控制台管理接口（如 `/accounts`、`/api/*`、`/settings`）添加 CORS 响应头。建议在公网或跨站点使用时配合 `YYB_PROTOCOL_TOKEN` 并填写明确的 Origin 白名单，而非通配符 `*`。
 
 ## 协议设备标识（v0.2.58 起）
 

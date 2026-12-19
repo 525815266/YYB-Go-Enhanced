@@ -1548,15 +1548,19 @@
       return `<span class="lifecycle-row ${cls} lifecycle-hb-row" data-hb-next="${nextPing}" data-hb-interval="${interval}" title="${tip}"><span class="lifecycle-label">心跳周期</span><span class="lifecycle-track"><span style="--lifecycle-color:${lifecycleColor(ratio)};width:${(ratio * 100).toFixed(1)}%"></span></span><span class="lifecycle-value">${heartbeatDuration(remaining)}</span></span>`;
     }
 
+    let lastHeartbeatEdgeSyncAt = 0;
     function tickHeartbeatBars() {
       const rows = document.querySelectorAll(".lifecycle-hb-row[data-hb-next]");
       if (!rows.length) return;
-      const now = Math.floor(Date.now() / 1000);
+      const nowMs = Date.now();
+      const now = Math.floor(nowMs / 1000);
+      let needSync = false;
       for (const row of rows) {
         const nextPing = Number(row.dataset.hbNext || 0);
         const interval = Math.max(10, Number(row.dataset.hbInterval || 300));
         if (!nextPing) continue;
         const remaining = Math.max(0, nextPing - now);
+        if (remaining === 0) needSync = true;
         const ratio = Math.min(1, remaining / interval);
         row.classList.toggle("warn", remaining <= 10);
         const bar = row.querySelector(".lifecycle-track span");
@@ -1566,6 +1570,10 @@
         }
         const valueEl = row.querySelector(".lifecycle-value");
         if (valueEl) valueEl.textContent = heartbeatDuration(remaining);
+      }
+      if (needSync && nowMs - lastHeartbeatEdgeSyncAt >= 3000) {
+        lastHeartbeatEdgeSyncAt = nowMs;
+        refreshHeartbeatBars();
       }
     }
 

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -212,14 +213,14 @@ func (a *App) handleQuickLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := a.claimScannedAccount(r, account.ID); err != nil {
 		if !existed {
-			_ = a.db.DeleteAccount(r.Context(), account.ID)
+			a.deleteFailedScannedAccount(r.Context(), account)
 		}
 		writeError(w, http.StatusForbidden, err.Error())
 		return
 	}
 	if err := a.saveNewAccountProxy(r.Context(), account.ID, existed, session.ProxyIn, session.ProxySpec); err != nil {
 		if !existed {
-			_ = a.db.DeleteAccount(r.Context(), account.ID)
+			a.deleteFailedScannedAccount(r.Context(), account)
 		}
 		writeError(w, http.StatusInternalServerError, "保存账号代理失败: "+err.Error())
 		return
@@ -276,11 +277,19 @@ func (a *App) takeQuickSession(sessionID string) (quickLoginSession, bool) {
 }
 
 func (a *App) pruneQuickSessions() {
+	type unusedSub struct{ product, guid string }
+	var release []unusedSub
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	for sessionID, session := range a.quickSessions {
 		if time.Since(session.CreatedAt) > a.cfg.QRSessionTTL {
+			if session.DeviceGUID != "" {
+				release = append(release, unusedSub{product: session.Product, guid: session.DeviceGUID})
+			}
 			delete(a.quickSessions, sessionID)
 		}
+	}
+	a.mu.Unlock()
+	for _, item := range release {
+		a.releaseUnusedDeviceSubscription(context.Background(), item.product, item.guid)
 	}
 }

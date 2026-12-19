@@ -35,7 +35,7 @@ const (
 	OAuthRedirectURI  = "https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_oauth?login_type=WX"
 	OAuthScope        = "snsapi_login,snsapi_runtime_pcsdk"
 	callbackURL       = "https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_oauth"
-	appstoreUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0 CefView/1.0 (Windows; en-us) YYBAppClient/5.10.7600.6722 Safari/537.36"
+	appstoreUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0 CefView/1.0 (Windows; en-us) YYBAppClient/5.10.8300.6980 Safari/537.36"
 	appstoreReferer   = "https://open.weixin.qq.com/"
 	qrBase            = "https://open.weixin.qq.com/connect/qrcode/"
 	longPollBase      = "https://long.open.weixin.qq.com/connect/l/qrconnect"
@@ -339,8 +339,7 @@ func (c *Client) CreateSessionForProductWithDevice(ctx context.Context, product,
 		state = device.GUID
 		qimei36 = device.Qimei36
 		if qimei36 == "" {
-			// 补齐与订阅通道一致的设备 qimei36。
-			qimei36 = realAppstoreQimei36()
+			qimei36 = EffectiveAppstoreQimei36(guid, "")
 		}
 	} else if gameassistProduct {
 		guid = device.GUID
@@ -606,8 +605,7 @@ func exchangeAppstore(ctx context.Context, sess *Session) (protocol.LoginBufferC
 	sess.ClientGUID, sess.State = guid, guid
 	qimei36 := strings.TrimSpace(sess.Qimei36)
 	if qimei36 == "" {
-		// 补齐与订阅通道一致的设备 qimei36。
-		qimei36 = realAppstoreQimei36()
+		qimei36 = EffectiveAppstoreQimei36(guid, "")
 		sess.Qimei36 = qimei36
 	}
 	cb := callbackURL + "?" + url.Values{
@@ -621,8 +619,16 @@ func exchangeAppstore(ctx context.Context, sess *Session) (protocol.LoginBufferC
 	}
 	req.Header.Set("User-Agent", appstoreUserAgent)
 	req.Header.Set("Referer", appstoreReferer)
-	req.AddCookie(&http.Cookie{Name: "guid", Value: guid})
-	req.AddCookie(&http.Cookie{Name: "qimei36", Value: qimei36})
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	req.Header.Set("Upgrade-Insecure-Requests", "1")
+	req.Header.Set("Sec-Fetch-Dest", "document")
+	req.Header.Set("Sec-Fetch-Mode", "navigate")
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	req.Header.Set("Sec-Fetch-User", "?1")
+	for _, ck := range appstoreDeviceCookies(guid, qimei36) {
+		req.AddCookie(&http.Cookie{Name: ck.Name, Value: ck.Value})
+	}
 	resp, err := sess.HTTPClient.Do(req)
 	if err != nil {
 		return protocol.LoginBufferCredentials{}, &AppstoreCallbackError{Reason: "网络请求中断，授权结果未知"}
@@ -680,7 +686,7 @@ func (c *Client) GetLoginBufferFromCodeForProductDevice(ctx context.Context, cod
 		clientGUID = dev.GUID
 		qimei36 = dev.Qimei36
 		if qimei36 == "" {
-			qimei36 = realAppstoreQimei36()
+			qimei36 = EffectiveAppstoreQimei36(clientGUID, "")
 		}
 	} else if product == "gameassist" {
 		dev, derr := resolveGameAssistDevice(ctx, boundGUID, boundQimei, c.dialOptions(), strings.TrimSpace(boundGUID) == "", c.offlineMint)

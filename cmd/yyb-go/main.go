@@ -168,8 +168,9 @@ func main() {
 
 		// Website-application AppIDs never get a code and cost the account its
 		// authorization, so code requests refuse the known ones by default.
-		CodeDenyAppIDs:  envList("YYB_CODE_DENY_APPIDS"),
-		CodeAllowAppIDs: envList("YYB_CODE_ALLOW_APPIDS"),
+		CodeDenyAppIDs:   envList("YYB_CODE_DENY_APPIDS"),
+		CodeAllowAppIDs:  envList("YYB_CODE_ALLOW_APPIDS"),
+		CORSAllowOrigins: envList("YYB_CORS_ALLOW_ORIGINS"),
 
 		// An AppID whose code request reaches the upstream and comes back
 		// without a code is learned as dangerous and denied for every account;

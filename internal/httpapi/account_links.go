@@ -863,7 +863,7 @@ func (a *App) confirmAccountLinkQR(w http.ResponseWriter, r *http.Request, token
 	}
 	if err := a.claimLinkAccount(r.Context(), link, acc.ID); err != nil {
 		if !existed {
-			_ = a.db.DeleteAccount(r.Context(), acc.ID)
+			a.deleteFailedScannedAccount(r.Context(), acc)
 		}
 		writeError(w, http.StatusForbidden, err.Error())
 		return
@@ -871,7 +871,7 @@ func (a *App) confirmAccountLinkQR(w http.ResponseWriter, r *http.Request, token
 	if link.Kind == accountLinkKindAdd && !existed && !login.ProxyIn.ScanOnly {
 		err := a.db.CopyAccountProxySetting(r.Context(), link.AccountID, acc.ID)
 		if err != nil {
-			_ = a.db.DeleteAccount(r.Context(), acc.ID)
+			a.deleteFailedScannedAccount(r.Context(), acc)
 			writeError(w, http.StatusInternalServerError, "复制基础账号代理失败："+err.Error())
 			return
 		}
