@@ -86,7 +86,7 @@ func (p *Pool) GetH5Code(ctx context.Context, loginBuffer string, request oauth.
 	// code; fall back to the A8Key authorization route. Other business
 	// rejections are not retried on another route.
 	var rejected *ErrH5OAuthBusinessRejected
-	if errors.As(err, &rejected) && rejected.Ret == -12028 {
+	if errors.As(err, &rejected) && rejected.Ret == -12028 && p.H5A8KeyFallbackEnabled() {
 		a8Result, a8Err := p.requestH5OAuthCodeA8Key(ctx, st, strings.TrimSpace(request.AppID), auth)
 		if a8Err == nil {
 			p.markSessionVerified(firstAccount(expected), accountID, st)

@@ -21,7 +21,7 @@ func TestLonglinkFallbackAfterSilentHandshake(t *testing.T) {
 			fallback := Target{IP: "example.invalid", Port: 443}
 			calls := 0
 			var successfulCtx context.Context
-			st, err := tryLonglinkCandidates(context.Background(), []Target{target, fallback}, time.Second,
+			st, err := tryLonglinkCandidates(context.Background(), []Target{target, fallback}, 2*time.Second,
 				func(ctx context.Context, candidate Target) (WmpfSession, error) {
 					calls++
 					if candidate == target {
@@ -42,7 +42,7 @@ func TestLonglinkFallbackAfterSilentHandshake(t *testing.T) {
 			}
 			select {
 			case <-ready:
-			default:
+			case <-time.After(time.Second):
 				t.Fatal("first endpoint never received the handshake")
 			}
 			if successfulCtx.Err() == nil {

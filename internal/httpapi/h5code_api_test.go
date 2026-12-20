@@ -110,6 +110,93 @@ func TestH5AttemptDoesNotFailOverAcrossFleet(t *testing.T) {
 	}
 }
 
+func TestH5FleetPrefersNonAppstoreMember(t *testing.T) {
+	app := newKeepAliveTestApp(t)
+	defer app.Close()
+	ctx := context.Background()
+	statusAlive := "alive"
+	statusExpired := "expired"
+	exp := time.Now().Add(time.Hour).Unix()
+
+	primary, err := app.db.UpsertAccount(ctx, "wx-appstore-primary", "ticket-a", nil, nil, nil, nil,
+		map[string]any{"accesstoken": "a", "refreshtoken": "ra", "expires_at": exp}, &statusAlive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pcmgrMember, err := app.db.UpsertAccount(ctx, "pcmgr:member-b", "ticket-b", nil, nil, nil, nil,
+		map[string]any{"provider": "pcmgr", "pcmgr": map[string]any{"token": "b"}}, &statusAlive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.db.SetAccountFleet(ctx, primary.ID, primary.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.db.SetAccountFleet(ctx, pcmgrMember.ID, primary.ID); err != nil {
+		t.Fatal(err)
+	}
+	primary, err = app.db.GetAccount(ctx, primary.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fleetLRU.mu.Lock()
+	delete(fleetLRU.last, primary.ID)
+	delete(fleetLRU.last, pcmgrMember.ID)
+	fleetLRU.mu.Unlock()
+
+	var picked int64
+	call := func(_ context.Context, acc *store.WechatAccount, _ string, _ map[string]any, _ string, _ bool) (map[string]any, error) {
+		picked = acc.ID
+		return map[string]any{"code": "ok"}, nil
+	}
+
+	// Default enabled: OpH5Code prefers non-appstore pcmgr member even when appstore has lower ID/LRU.
+	h5Ctx := withWXOperation(httptest.NewRequest(http.MethodPost, "/wx/h5code", nil), eventlog.OpH5Code).Context()
+	if _, err := app.invokeWithFleet(h5Ctx, primary, "wx1234567890abcdef", nil, call); err != nil {
+		t.Fatalf("OpH5Code dispatch failed: %v", err)
+	}
+	if picked != pcmgrMember.ID {
+		t.Fatalf("OpH5Code picked %d, want non-appstore pcmgr member %d", picked, pcmgrMember.ID)
+	}
+
+	// Reset LRU: OpGetCode keeps normal ordering (primary appstore first).
+	fleetLRU.mu.Lock()
+	delete(fleetLRU.last, primary.ID)
+	delete(fleetLRU.last, pcmgrMember.ID)
+	fleetLRU.mu.Unlock()
+	codeCtx := withWXOperation(httptest.NewRequest(http.MethodPost, "/wxapp/getCode", nil), eventlog.OpGetCode).Context()
+	if _, err := app.invokeWithFleet(codeCtx, primary, "wx1234567890abcdef", nil, call); err != nil {
+		t.Fatalf("OpGetCode dispatch failed: %v", err)
+	}
+	if picked != primary.ID {
+		t.Fatalf("OpGetCode picked %d, want primary appstore %d", picked, primary.ID)
+	}
+
+	// Disabled preference: OpH5Code falls back to normal ordering (appstore first).
+	app.h5PreferNonAppstore.Store(false)
+	fleetLRU.mu.Lock()
+	delete(fleetLRU.last, primary.ID)
+	delete(fleetLRU.last, pcmgrMember.ID)
+	fleetLRU.mu.Unlock()
+	if _, err := app.invokeWithFleet(h5Ctx, primary, "wx1234567890abcdef", nil, call); err != nil {
+		t.Fatalf("OpH5Code (toggle off) failed: %v", err)
+	}
+	if picked != primary.ID {
+		t.Fatalf("OpH5Code with preference disabled picked %d, want primary appstore %d", picked, primary.ID)
+	}
+
+	// Enabled preference with expired pcmgr member: OpH5Code uses alive appstore primary.
+	app.h5PreferNonAppstore.Store(true)
+	if err := app.db.SetAccountStatus(ctx, pcmgrMember.ID, statusExpired); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.invokeWithFleet(h5Ctx, primary, "wx1234567890abcdef", nil, call); err != nil {
+		t.Fatalf("OpH5Code (pcmgr expired) failed: %v", err)
+	}
+	if picked != primary.ID {
+		t.Fatalf("OpH5Code with expired pcmgr picked %d, want alive primary %d", picked, primary.ID)
+	}
+}
+
 // A code request that reached the upstream and came back without a code
 // denies that AppID once the outcome repeats on a second account: one
 // bursted account failing everything must not deny AppIDs other accounts

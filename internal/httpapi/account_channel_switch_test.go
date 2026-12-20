@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -152,7 +153,11 @@ func TestPanelReferencesMigrateAndRetryAfterFailure(t *testing.T) {
 	}
 	// Broken panel returns a warning but leaves the successful authorization and
 	// durable old reference alias intact for the ordinary Sync action to retry.
-	app.qinglong.reconfigure(PanelTypeQingLong, "http://127.0.0.1:1", "id", "secret")
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer broken.Close()
+	app.qinglong.reconfigure(PanelTypeQingLong, broken.URL, "id", "secret")
 	if warning := app.syncUpdatedAccountReferences(after); warning == "" {
 		t.Fatal("panel failure not reported")
 	}

@@ -60,6 +60,8 @@ services:
       YYB_FRESH_SESSION_WINDOW: ${YYB_FRESH_SESSION_WINDOW:-2m}
       YYB_CODE_ALLOW_APPIDS: ${YYB_CODE_ALLOW_APPIDS:-}
       YYB_CODE_DENY_APPIDS: ${YYB_CODE_DENY_APPIDS:-}
+      YYB_H5_A8KEY_FALLBACK: ${YYB_H5_A8KEY_FALLBACK:-true}
+      YYB_H5_PREFER_NON_APPSTORE: ${YYB_H5_PREFER_NON_APPSTORE:-true}
     volumes:
       - ./data/db:/app/resource/db
       - ./data/avatars:/app/resource/avatars

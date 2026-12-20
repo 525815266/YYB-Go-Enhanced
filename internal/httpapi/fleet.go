@@ -61,6 +61,10 @@ func fleetOrder(members []*store.WechatAccount) []*store.WechatAccount {
 }
 
 func fleetOrderWithDemotions(members []*store.WechatAccount, demoted map[int64]bool) []*store.WechatAccount {
+	return fleetOrderForOperation(members, demoted, false)
+}
+
+func fleetOrderForOperation(members []*store.WechatAccount, demoted map[int64]bool, preferNonAppstore bool) []*store.WechatAccount {
 	ordered := append([]*store.WechatAccount(nil), members...)
 	fleetLRU.mu.Lock()
 	defer fleetLRU.mu.Unlock()
@@ -69,6 +73,13 @@ func fleetOrderWithDemotions(members []*store.WechatAccount, demoted map[int64]b
 		rj := fleetDispatchRank(ordered[j], demoted[ordered[j].ID])
 		if ri != rj {
 			return ri < rj
+		}
+		if preferNonAppstore {
+			ni := ordered[i].ScanProduct() != "appstore"
+			nj := ordered[j].ScanProduct() != "appstore"
+			if ni != nj {
+				return ni
+			}
 		}
 		li, lj := fleetLRU.last[ordered[i].ID], fleetLRU.last[ordered[j].ID]
 		if li != lj {
@@ -270,7 +281,8 @@ func (a *App) invokeWithFleet(ctx context.Context, acc *store.WechatAccount, app
 		return a.invokeWXApp(ctx, acc, appID, payload, call)
 	}
 	var lastErr error
-	for _, member := range fleetOrderWithDemotions(members, a.activeFleetDemotions(members)) {
+	preferNonAppstore := wxOperation(ctx) == eventlog.OpH5Code && a.h5PreferNonAppstoreEnabled()
+	for _, member := range fleetOrderForOperation(members, a.activeFleetDemotions(members), preferNonAppstore) {
 
 		fleetMarkUsed(member.ID)
 		result, callErr := a.invokeWXApp(ctx, member, appID, payload, call)

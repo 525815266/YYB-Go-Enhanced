@@ -70,6 +70,9 @@ type Config struct {
 	// trying again for the same target; zero keeps DefaultRecoveryCooldown and a
 	// negative value switches the cooldown off.
 	RecoveryCooldown time.Duration
+	// DisableH5A8KeyFallback disables the automatic 5112 A8Key fallback when
+	// direct 1254 oauth_authorize returns -12028. Zero/false keeps it enabled.
+	DisableH5A8KeyFallback bool
 }
 
 func DefaultConfig() Config {
@@ -121,6 +124,7 @@ type Pool struct {
 	// freshWindow is the guard window in force, in nanoseconds; zero is off.
 	freshWindow      atomic.Int64
 	recoveryCooldown atomic.Int64
+	h5A8KeyFallback  atomic.Bool
 
 	loginSem     chan struct{}
 	shortlinkSem chan struct{}
@@ -169,8 +173,16 @@ func NewPool(cfg Config, db *store.DB) *Pool {
 	}
 	p.freshWindow.Store(int64(EffectiveFreshWindow(cfg.FreshSessionWindow)))
 	p.recoveryCooldown.Store(int64(EffectiveRecoveryCooldown(cfg.RecoveryCooldown)))
+	p.h5A8KeyFallback.Store(!cfg.DisableH5A8KeyFallback)
 	return p
 }
+
+// H5A8KeyFallbackEnabled reports whether GetH5Code may fall back to A8Key 5112
+// after direct 1254 oauth_authorize returns -12028.
+func (p *Pool) H5A8KeyFallbackEnabled() bool { return p.h5A8KeyFallback.Load() }
+
+// SetH5A8KeyFallbackEnabled updates the runtime A8Key fallback switch.
+func (p *Pool) SetH5A8KeyFallbackEnabled(enabled bool) { p.h5A8KeyFallback.Store(enabled) }
 
 // ProviderOf keeps routing consistent with the saved channel identity, including
 // historical namespaced records whose credentials were wiped. YYB uses "".

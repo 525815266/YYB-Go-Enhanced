@@ -36,6 +36,8 @@
         <div class="field"><label for="rtPingTimeout">心跳响应超时（秒，3-120）</label><input class="input" id="rtPingTimeout" type="number" min="3" max="120" step="1"></div>
         <div class="field"><label for="rtDenyThreshold">临时限制阈值（15 分钟内几个不同主账号组空码）</label><input class="input" id="rtDenyThreshold" type="number" min="1" max="50" step="1"></div>
         <div class="field"><label><input type="checkbox" id="rtDenyEnabled"> 启用空码临时限制（15 分钟后可复核）</label></div>
+        <div class="field wide"><label><input type="checkbox" id="rtH5A8KeyFallback"> 启用公众号 H5 A8Key 回退（1254 返回 -12028 时自动回退 5112 网页确认；关闭后仅走 1254）</label></div>
+        <div class="field wide"><label><input type="checkbox" id="rtH5PreferNonAppstore"> H5 授权优先走非应用宝编队成员（编队存在其他可用渠道时优先分流，避免影响应用宝主号）</label></div>
         <p class="description wide" id="rtSubStatus" style="margin:0"></p>
         <div class="notice" id="runtimeNotice" hidden></div>
         <div class="wide" style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" type="submit" id="saveRuntime">保存运行参数</button><button class="btn secondary" type="button" id="resetRuntime">恢复 env 默认</button></div>
@@ -89,6 +91,8 @@
       }
       $('rtDenyThreshold').value = data.dynamic_deny.threshold;
       $('rtDenyEnabled').checked = data.dynamic_deny.enabled;
+      $('rtH5A8KeyFallback').checked = data.h5 ? data.h5.a8key_fallback : e.h5_a8key_fallback !== false;
+      $('rtH5PreferNonAppstore').checked = data.h5 ? data.h5.prefer_non_appstore : e.h5_prefer_non_appstore !== false;
       $('runtimeCard').hidden = false;
     }
     $('runtimeForm').onsubmit = async event => {
@@ -106,6 +110,8 @@
           appstore_ping_timeout_s: Number($('rtPingTimeout').value),
           dynamic_deny_threshold: Number($('rtDenyThreshold').value),
           dynamic_deny_enabled: $('rtDenyEnabled').checked,
+          h5_a8key_fallback: $('rtH5A8KeyFallback').checked,
+          h5_prefer_non_appstore: $('rtH5PreferNonAppstore').checked,
         };
         await api('/api/runtime-settings', { method: 'PUT', body: JSON.stringify(settings) });
         await loadRuntime();

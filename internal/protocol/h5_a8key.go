@@ -21,7 +21,10 @@ import (
 
 // Official-account (H5) web OAuth fallback flow via A8Key authorization resolution.
 
-const h5A8KeyCmdID = 5112
+const (
+	h5A8KeyCmdID     = 5112
+	h5A8KeyUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36 NetType/WIFI MicroMessenger/7.0.20.1781(0x6700143B) WindowsWechat(0x63090c11) XWEB/11581 Flue"
+)
 
 var (
 	h5A8KeyCGI            = []byte("/ilink/ilinkapp/mm/ilinkgeta8key")
@@ -201,7 +204,7 @@ func (p *Pool) requestH5OAuthCodeA8Key(ctx context.Context, st WmpfSession, appI
 	}
 	var code string
 	if parsedFull.Scheme == "https" && parsedFull.Host == "open.weixin.qq.com" {
-		code, err = p.h5A8KeyAuthorizeWeb(ctx, full, auth, callback)
+		code, err = p.h5A8KeyAuthorizeWeb(ctx, full, auth, callback, st.TCPProxy, st.FallbackDirect)
 	} else {
 		// Silent authorization: A8Key already resolved the callback with code.
 		code, err = h5OAuthCallbackCode(full, callback, auth.State)
@@ -222,13 +225,15 @@ func (p *Pool) requestH5OAuthCodeA8Key(ctx context.Context, st WmpfSession, appI
 // h5A8KeyAuthorizeWeb opens the A8Key-resolved authorization page and follows
 // the confirmation form to the business callback, without following redirects
 // automatically so the Location can be validated strictly.
-func (p *Pool) h5A8KeyAuthorizeWeb(ctx context.Context, full string, auth oauth.Result, callback string) (string, error) {
+func (p *Pool) h5A8KeyAuthorizeWeb(ctx context.Context, full string, auth oauth.Result, callback, tcpProxy string, fallbackDirect bool) (string, error) {
 	origin, err := url.Parse(full)
 	if err != nil {
 		return "", errors.New("h5 a8key: authorization URL unparsable")
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
+	transport, err := NewHTTPTransport(tcpProxy, fallbackDirect)
+	if err != nil {
+		return "", fmt.Errorf("h5 a8key: proxy transport invalid: %w", err)
+	}
 	defer transport.CloseIdleConnections()
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{
@@ -246,7 +251,7 @@ func (p *Pool) h5A8KeyAuthorizeWeb(ctx context.Context, full string, auth oauth.
 		if err != nil {
 			return "", errors.New("h5 a8key: authorization request build failed")
 		}
-		req.Header.Set("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 13_3_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.43")
+		req.Header.Set("User-Agent", h5A8KeyUserAgent)
 		if step > 0 {
 			req.Header.Set("Referer", referer)
 		}

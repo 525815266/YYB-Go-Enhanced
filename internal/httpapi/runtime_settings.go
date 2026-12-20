@@ -16,6 +16,8 @@ import (
 const (
 	appstorePingIntervalSettingKey = "appstore_ping_interval_s"
 	appstorePingTimeoutSettingKey  = "appstore_ping_timeout_s"
+	h5A8KeyFallbackSettingKey      = "h5_a8key_fallback"
+	h5PreferNonAppstoreSettingKey  = "h5_prefer_non_appstore"
 )
 
 // Runtime settings: the operator-facing surface for values that used to be
@@ -38,6 +40,8 @@ type runtimeSettingsIn struct {
 	CodeBurstWindowMS     *int64 `json:"code_burst_window_ms"`
 	AppstorePingIntervalS *int64 `json:"appstore_ping_interval_s"`
 	AppstorePingTimeoutS  *int64 `json:"appstore_ping_timeout_s"`
+	H5A8KeyFallback       *bool  `json:"h5_a8key_fallback"`
+	H5PreferNonAppstore   *bool  `json:"h5_prefer_non_appstore"`
 	// Reset removes the tuning file so every pacing knob returns to the env
 	// defaults. Dynamic-deny and code-burst fields keep their DB settings.
 	Reset bool `json:"reset"`
@@ -90,6 +94,8 @@ func (a *App) runtimeSettingsOut() map[string]any {
 			"recovery_cooldown_ms":     s.RecoveryCooldown.Milliseconds(),
 			"appstore_ping_interval_s": int64(subInterval / time.Second),
 			"appstore_ping_timeout_s":  int64(subTimeout / time.Second),
+			"h5_a8key_fallback":        a.pool.H5A8KeyFallbackEnabled(),
+			"h5_prefer_non_appstore":   a.h5PreferNonAppstoreEnabled(),
 		},
 		"defaults": map[string]any{
 			"code_min_gap_ms":         cfg.CodeMinGap.Milliseconds(),
@@ -98,6 +104,8 @@ func (a *App) runtimeSettingsOut() map[string]any {
 			"login_window_ms":         cfg.LoginWindow.Milliseconds(),
 			"fresh_session_window_ms": protocol.EffectiveFreshWindow(cfg.FreshSessionWindow).Milliseconds(),
 			"recovery_cooldown_ms":    protocol.EffectiveRecoveryCooldown(cfg.RecoveryCooldown).Milliseconds(),
+			"h5_a8key_fallback":       !cfg.DisableH5A8KeyFallback,
+			"h5_prefer_non_appstore":  !cfg.DisableH5PreferNonAppstore,
 		},
 		"tuning_file": map[string]any{
 			"path":    a.pacer.filePath(),
@@ -120,11 +128,16 @@ func (a *App) runtimeSettingsOut() map[string]any {
 			"ping_interval_s": int64(subInterval / time.Second),
 			"ping_timeout_s":  int64(subTimeout / time.Second),
 		},
+		"h5": map[string]any{
+			"a8key_fallback":      a.pool.H5A8KeyFallbackEnabled(),
+			"prefer_non_appstore": a.h5PreferNonAppstoreEnabled(),
+		},
 		"notes": []string{
 			"取码间隔/排队等待/登录预算/新鲜会话窗口写入数据库旁的 tuning.json，1 秒内生效并保留到重启之后",
 			"动态黑名单关闭后不再学习也不再拦截，已学习的名单保留可查看/清除",
 			"自动学习仅临时限制 15 分钟；到期后允许一个正常调用复核，成功即解除；不会后台主动取码，空码不判定应用类型",
 			"单账号单小程序短时取码频控（默认 10 分钟最多 10 次）写入数据库配置并即时生效；limit 设为 0 可关闭",
+			"公众号 H5 A8Key 回退与非应用宝编队优先开关写入数据库并即时生效，默认开启",
 		},
 		"healthy": healthy(s.MinGap.Milliseconds()) && s.LoginBudget >= 0,
 	}
@@ -226,6 +239,30 @@ func (a *App) applyRuntimeSettings(r *http.Request, body runtimeSettingsIn) erro
 			}
 		}
 		qr.ConfigureAppstoreSubscription(curInterval, curTimeout)
+	}
+	if body.H5A8KeyFallback != nil {
+		val := "0"
+		if *body.H5A8KeyFallback {
+			val = "1"
+		}
+		if a.db != nil {
+			if err := a.db.SetSetting(r.Context(), h5A8KeyFallbackSettingKey, val); err != nil {
+				return fmt.Errorf("保存 H5 A8Key 回退开关失败: %w", err)
+			}
+		}
+		a.pool.SetH5A8KeyFallbackEnabled(*body.H5A8KeyFallback)
+	}
+	if body.H5PreferNonAppstore != nil {
+		val := "0"
+		if *body.H5PreferNonAppstore {
+			val = "1"
+		}
+		if a.db != nil {
+			if err := a.db.SetSetting(r.Context(), h5PreferNonAppstoreSettingKey, val); err != nil {
+				return fmt.Errorf("保存 H5 编队分流开关失败: %w", err)
+			}
+		}
+		a.h5PreferNonAppstore.Store(*body.H5PreferNonAppstore)
 	}
 	return nil
 }

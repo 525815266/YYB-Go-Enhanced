@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -117,6 +118,14 @@ type Config struct {
 	// is otherwise denied for every account and remembered across restarts.
 	DisableDynamicAppIDDeny bool
 
+	// DisableH5A8KeyFallback disables automatic fallback from H5 1254 (-12028)
+	// to A8Key 5112 web confirmation; false keeps fallback enabled by default.
+	DisableH5A8KeyFallback bool
+
+	// DisableH5PreferNonAppstore keeps H5 fleet dispatch in default LRU order
+	// instead of preferring non-appstore members; false prefers non-appstore.
+	DisableH5PreferNonAppstore bool
+
 	// CodeDynamicDenyThreshold is how many distinct accounts must fail an
 	// AppID before it is denied (a fixed total of failures denies it too, so
 	// single-account deployments are covered); zero keeps the default of two.
@@ -149,6 +158,7 @@ type App struct {
 	dynamicAppIDs      *dynamicAppIDDeny
 	pacer              *accountPacer
 	codeBurst          *codeBurstLimiter
+	h5PreferNonAppstore atomic.Bool
 
 	mu                     sync.Mutex
 	qrSessions             map[string]*qrLoginSession
@@ -298,6 +308,7 @@ func NewApp(cfg Config) (*App, error) {
 	poolCfg.LoginWindow = cfg.LoginWindow
 	poolCfg.FreshSessionWindow = cfg.FreshSessionWindow
 	poolCfg.RecoveryCooldown = cfg.RecoveryCooldown
+	poolCfg.DisableH5A8KeyFallback = cfg.DisableH5A8KeyFallback
 	pool := protocol.NewPool(poolCfg, db)
 	qrClient := qr.NewClient(cfg.RequestTimeout)
 	// The traffic limiter's configured values; tuning.json may override them at run time.
@@ -341,6 +352,23 @@ func NewApp(cfg Config) (*App, error) {
 	if pingChanged {
 		qr.ConfigureAppstoreSubscription(pingInterval, pingTimeout)
 	}
+	if raw := strings.TrimSpace(loadSetting(h5A8KeyFallbackSettingKey, "")); raw != "" {
+		switch strings.ToLower(raw) {
+		case "1", "true":
+			pool.SetH5A8KeyFallbackEnabled(true)
+		case "0", "false":
+			pool.SetH5A8KeyFallbackEnabled(false)
+		}
+	}
+	h5PreferNonAppstore := !cfg.DisableH5PreferNonAppstore
+	if raw := strings.TrimSpace(loadSetting(h5PreferNonAppstoreSettingKey, "")); raw != "" {
+		switch strings.ToLower(raw) {
+		case "1", "true":
+			h5PreferNonAppstore = true
+		case "0", "false":
+			h5PreferNonAppstore = false
+		}
+	}
 	app := &App{
 		updates:            newUpdateChecker(cfg.UpdateProxy, cfg.UpdateVersionURL),
 		cfg:                cfg,
@@ -368,6 +396,7 @@ func NewApp(cfg Config) (*App, error) {
 		proxyLeaseLocks:    map[int64]chan struct{}{},
 		keepAliveRetryAt:   map[int64]time.Time{},
 	}
+	app.h5PreferNonAppstore.Store(h5PreferNonAppstore)
 	// tuning.json changes the login budget and the fresh-session guard of the
 	// running pool without a restart.
 	app.pacer.onChange = func(s pacingSettings) {
@@ -2171,6 +2200,10 @@ func (a *App) invokeGetCode(ctx context.Context, acc *store.WechatAccount, appID
 	return a.pool.RecoverCodeSession(ctx, acc, appID, proxyValue, fallbackDirect, err, func(ctx context.Context) (string, error) {
 		return a.fetchAccountLoginBuffer(ctx, acc)
 	})
+}
+
+func (a *App) h5PreferNonAppstoreEnabled() bool {
+	return a.h5PreferNonAppstore.Load()
 }
 
 func (a *App) invokeH5Code(ctx context.Context, acc *store.WechatAccount, appID string, payload map[string]any, proxyValue string, fallbackDirect bool) (map[string]any, error) {

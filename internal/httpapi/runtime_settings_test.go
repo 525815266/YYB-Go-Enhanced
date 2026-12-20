@@ -94,3 +94,66 @@ func TestRuntimeSettingsRoundTrip(t *testing.T) {
 		t.Fatalf("out-of-range budget HTTP %d: %s", bad.Code, bad.Body.String())
 	}
 }
+
+func TestRuntimeSettingsH5TogglesPersist(t *testing.T) {
+	root := t.TempDir()
+	app, err := NewApp(Config{ResourceRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.auth = nil
+
+	get := httptest.NewRecorder()
+	app.handleRuntimeSettings(get, httptest.NewRequest(http.MethodGet, "/api/runtime-settings", nil))
+	if get.Code != http.StatusOK {
+		t.Fatalf("GET HTTP %d: %s", get.Code, get.Body.String())
+	}
+	var state struct {
+		Data struct {
+			H5 struct {
+				A8KeyFallback     bool `json:"a8key_fallback"`
+				PreferNonAppstore bool `json:"prefer_non_appstore"`
+			} `json:"h5"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(get.Body.Bytes(), &state); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !state.Data.H5.A8KeyFallback || !state.Data.H5.PreferNonAppstore {
+		t.Fatalf("expected H5 toggles to default true, got %+v", state.Data.H5)
+	}
+
+	put := httptest.NewRecorder()
+	app.handleRuntimeSettings(put, httptest.NewRequest(http.MethodPut, "/api/runtime-settings",
+		strings.NewReader(`{"h5_a8key_fallback":false,"h5_prefer_non_appstore":false}`)))
+	if put.Code != http.StatusOK {
+		t.Fatalf("PUT HTTP %d: %s", put.Code, put.Body.String())
+	}
+	if app.pool.H5A8KeyFallbackEnabled() || app.h5PreferNonAppstoreEnabled() {
+		t.Fatalf("PUT did not disable H5 toggles in memory")
+	}
+	if err := app.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := NewApp(Config{ResourceRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	reopened.auth = nil
+	if reopened.pool.H5A8KeyFallbackEnabled() || reopened.h5PreferNonAppstoreEnabled() {
+		t.Fatalf("H5 toggle values did not persist across restart: a8key=%v prefer=%v",
+			reopened.pool.H5A8KeyFallbackEnabled(), reopened.h5PreferNonAppstoreEnabled())
+	}
+
+	putOn := httptest.NewRecorder()
+	reopened.handleRuntimeSettings(putOn, httptest.NewRequest(http.MethodPut, "/api/runtime-settings",
+		strings.NewReader(`{"h5_a8key_fallback":true,"h5_prefer_non_appstore":true}`)))
+	if putOn.Code != http.StatusOK {
+		t.Fatalf("PUT re-enable HTTP %d: %s", putOn.Code, putOn.Body.String())
+	}
+	if !reopened.pool.H5A8KeyFallbackEnabled() || !reopened.h5PreferNonAppstoreEnabled() {
+		t.Fatalf("PUT did not re-enable H5 toggles")
+	}
+}

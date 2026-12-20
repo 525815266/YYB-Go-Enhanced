@@ -1,8 +1,15 @@
 package protocol
 
 import (
+	"bufio"
+	"context"
 	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"yyb_go/internal/oauth"
@@ -196,5 +203,136 @@ func TestH5A8KeyFullURLSchemeValidation(t *testing.T) {
 				t.Fatalf("h5A8KeyFullURL() unexpectedly accepted %q", tc.full)
 			}
 		})
+	}
+}
+
+func TestH5A8KeyAuthorizeWebUsesAccountProxyAndWindowsUA(t *testing.T) {
+	var seenUA atomic.Value
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenUA.Store(r.Header.Get("User-Agent"))
+		http.Redirect(w, r, "http://callback.example/h5?code=a8code&state=STATE", http.StatusFound)
+	}))
+	defer target.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var tunnels atomic.Int32
+	go func() {
+		for {
+			clientConn, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			go func(cc net.Conn) {
+				defer cc.Close()
+				br := bufio.NewReader(cc)
+				reqLine, rerr := br.ReadString('\n')
+				if rerr != nil {
+					return
+				}
+				fields := strings.Fields(reqLine)
+				if len(fields) < 2 || fields[0] != "CONNECT" {
+					return
+				}
+				for {
+					line, lerr := br.ReadString('\n')
+					if lerr != nil {
+						return
+					}
+					if line == "\r\n" || line == "\n" {
+						break
+					}
+				}
+				upConn, derr := net.Dial("tcp", fields[1])
+				if derr != nil {
+					_, _ = cc.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
+					return
+				}
+				defer upConn.Close()
+				tunnels.Add(1)
+				_, _ = cc.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					buf := make([]byte, 4096)
+					for {
+						n, err := br.Read(buf)
+						if n > 0 {
+							if _, werr := upConn.Write(buf[:n]); werr != nil {
+								return
+							}
+						}
+						if err != nil {
+							return
+						}
+					}
+				}()
+				buf := make([]byte, 4096)
+				for {
+					n, err := upConn.Read(buf)
+					if n > 0 {
+						if _, werr := cc.Write(buf[:n]); werr != nil {
+							break
+						}
+					}
+					if err != nil {
+						break
+					}
+				}
+				<-done
+			}(clientConn)
+		}
+	}()
+
+	p := NewPool(DefaultConfig(), nil)
+	auth := oauth.Result{Scope: "snsapi_base", State: "STATE"}
+	code, err := p.h5A8KeyAuthorizeWeb(context.Background(), target.URL+"/connect/oauth2/authorize?state=STATE", auth, "http://callback.example/h5", "http-connect://"+ln.Addr().String(), false)
+	if err != nil {
+		t.Fatalf("h5A8KeyAuthorizeWeb() error = %v", err)
+	}
+	if code != "a8code" {
+		t.Fatalf("code = %q, want %q", code, "a8code")
+	}
+	if tunnels.Load() != 1 {
+		t.Fatalf("expected 1 proxy tunnel, got %d", tunnels.Load())
+	}
+	ua, _ := seenUA.Load().(string)
+	if ua != h5A8KeyUserAgent || !strings.Contains(ua, "WindowsWechat") || !strings.Contains(ua, "MicroMessenger") || strings.Contains(ua, "iPhone") {
+		t.Fatalf("unexpected User-Agent: %q", ua)
+	}
+
+	// Invalid proxy configuration must fail closed without falling back to direct.
+	if _, err := p.h5A8KeyAuthorizeWeb(context.Background(), target.URL+"/connect/oauth2/authorize?state=STATE", auth, "http://callback.example/h5", "ftp://127.0.0.1:9999", true); err == nil {
+		t.Fatal("invalid proxy scheme unexpectedly succeeded")
+	}
+	if got := tunnels.Load(); got != 1 {
+		t.Fatalf("proxy tunnel count changed on invalid proxy: %d", got)
+	}
+	if _, err := p.h5A8KeyAuthorizeWeb(context.Background(), target.URL+"/connect/oauth2/authorize?state=STATE", auth, "http://callback.example/h5", fmt.Sprintf("socks5://127.0.0.1:1"), false); err == nil {
+		t.Fatal("unreachable proxy unexpectedly fell back to direct")
+	}
+}
+
+func TestPoolH5A8KeyFallbackSwitch(t *testing.T) {
+	defPool := NewPool(DefaultConfig(), nil)
+	if !defPool.H5A8KeyFallbackEnabled() {
+		t.Fatal("default H5 A8Key fallback should be enabled")
+	}
+	defPool.SetH5A8KeyFallbackEnabled(false)
+	if defPool.H5A8KeyFallbackEnabled() {
+		t.Fatal("SetH5A8KeyFallbackEnabled(false) did not disable fallback")
+	}
+	defPool.SetH5A8KeyFallbackEnabled(true)
+	if !defPool.H5A8KeyFallbackEnabled() {
+		t.Fatal("SetH5A8KeyFallbackEnabled(true) did not re-enable fallback")
+	}
+	cfg := DefaultConfig()
+	cfg.DisableH5A8KeyFallback = true
+	disabledPool := NewPool(cfg, nil)
+	if disabledPool.H5A8KeyFallbackEnabled() {
+		t.Fatal("DisableH5A8KeyFallback=true should initialize fallback disabled")
 	}
 }

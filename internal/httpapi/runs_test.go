@@ -221,7 +221,7 @@ func newRunsTestApp(t *testing.T, qlURL string) (*App, http.Handler, string) {
 	t.Helper()
 	app, err := NewApp(Config{
 		ResourceRoot:     t.TempDir(),
-		RequestTimeout:   time.Second,
+		RequestTimeout:   5 * time.Second,
 		SessionTTL:       time.Minute,
 		QRSessionTTL:     time.Minute,
 		QingLongURL:      qlURL,

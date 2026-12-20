@@ -181,6 +181,11 @@ func main() {
 		// (or dynamicAppIDDenyTotalStrikes failures in total); default is 2,
 		// so one bursted account cannot deny AppIDs other accounts still use.
 		CodeDynamicDenyThreshold: envInt("YYB_CODE_DYNAMIC_DENY_THRESHOLD", 2),
+
+		// H5 A8Key 5112 fallback and non-appstore fleet preference default on;
+		// operators can override them via env or runtime settings in the UI.
+		DisableH5A8KeyFallback:     !envBool("YYB_H5_A8KEY_FALLBACK", true),
+		DisableH5PreferNonAppstore: !envBool("YYB_H5_PREFER_NON_APPSTORE", true),
 	}
 
 	if *resetAdmin != "" {
