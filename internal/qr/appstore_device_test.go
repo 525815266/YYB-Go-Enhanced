@@ -24,7 +24,7 @@ func stubAppstoreRegister(t *testing.T) func() []string {
 	orig := registerAppstoreGUIDFn
 	var mu sync.Mutex
 	var recorded []string
-	registerAppstoreGUIDFn = func(_ context.Context, guid string, _ appstoreDialOptions) error {
+	registerAppstoreGUIDFn = func(_ context.Context, guid string, _ string, _ appstoreDialOptions) error {
 		mu.Lock()
 		recorded = append(recorded, guid)
 		mu.Unlock()
@@ -41,7 +41,7 @@ func stubAppstoreRegister(t *testing.T) func() []string {
 func TestAppstoreDeviceNormalizationAndResolve(t *testing.T) {
 	const (
 		validGUID  = "3fe3a92a0f5c32debd8dc2f8df1c2192"
-		validQimei = "40c13e04ccc4ffd286e095a9300015718618"
+		validQimei = "a1b2c3d4e5f6a1b2c3d4e5f630001b2c3d4e" // PC 3000 型
 	)
 
 	gotGUID, err := normalizeAppstoreGUID(" 3FE3A92A-0F5C-32DE-BD8D-C2F8DF1C2192 ")
@@ -61,6 +61,7 @@ func TestAppstoreDeviceNormalizationAndResolve(t *testing.T) {
 	}
 
 	registered := stubAppstoreRegister(t)
+	stubMintPCQimei36(t)
 
 	// 1. 新账号每次分配独立 UUIDv4 并登记一次
 	dev1, err := resolveAppstoreDevice(context.Background(), "", "", appstoreDialOptions{}, true, false)
@@ -107,8 +108,10 @@ func TestAppstoreDeviceNormalizationAndResolve(t *testing.T) {
 }
 
 type recordedRegisterFrame struct {
-	GUID string  `json:"guid"`
-	Type float64 `json:"type"`
+	Opcode byte    `json:"-"`
+	GUID   string  `json:"guid"`
+	Type   float64 `json:"type"`
+	Qimei  string  `json:"qimei36"`
 }
 
 func startMockSubscribeWSServer(t *testing.T) (addr string, clientTLS *tls.Config, frames func() []recordedRegisterFrame) {
@@ -169,17 +172,26 @@ func startMockSubscribeWSServer(t *testing.T) (addr string, clientTLS *tls.Confi
 				if _, err := io.WriteString(c, resp); err != nil {
 					return
 				}
-				payload, err := readMaskedWSFrame(br)
-				if err != nil {
-					return
+				_ = c.SetDeadline(time.Time{})
+				for {
+					opcode, payload, err := readMaskedWSFrame(br)
+					if err != nil {
+						return
+					}
+					// 回 Pong，模拟官方订阅服务端对控制帧心跳的应答。
+					if _, err := c.Write([]byte{0x8a, 0x00}); err != nil {
+						return
+					}
+					mockAckRegister(c, payload)
+					var msg recordedRegisterFrame
+					if err := json.Unmarshal(payload, &msg); err != nil {
+						return
+					}
+					msg.Opcode = opcode
+					mu.Lock()
+					got = append(got, msg)
+					mu.Unlock()
 				}
-				var msg recordedRegisterFrame
-				if err := json.Unmarshal(payload, &msg); err != nil {
-					return
-				}
-				mu.Lock()
-				got = append(got, msg)
-				mu.Unlock()
 			}(conn)
 		}
 	}()
@@ -191,43 +203,57 @@ func startMockSubscribeWSServer(t *testing.T) (addr string, clientTLS *tls.Confi
 	}
 }
 
-func readMaskedWSFrame(r io.Reader) ([]byte, error) {
+// mockAckRegister 模拟订阅服务端对 type=1 登记帧的 ack 应答。
+func mockAckRegister(c net.Conn, payload []byte) {
+	var msg struct {
+		Type float64 `json:"type"`
+	}
+	if json.Unmarshal(payload, &msg) != nil || msg.Type != 1 {
+		return
+	}
+	ack := []byte(`{"Ret":0,"Msg":"ok"}`)
+	frame := append([]byte{0x81, byte(len(ack))}, ack...)
+	_, _ = c.Write(frame)
+}
+
+func readMaskedWSFrame(r io.Reader) (byte, []byte, error) {
 	var header [2]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil {
-		return nil, err
+		return 0, nil, err
 	}
+	opcode := header[0] & 0x0f
 	masked := header[1]&0x80 != 0
 	length := int64(header[1] & 0x7f)
 	switch length {
 	case 126:
 		var ext [2]byte
 		if _, err := io.ReadFull(r, ext[:]); err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 		length = int64(binary.BigEndian.Uint16(ext[:]))
 	case 127:
 		var ext [8]byte
 		if _, err := io.ReadFull(r, ext[:]); err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 		length = int64(binary.BigEndian.Uint64(ext[:]))
 	}
 	var mask [4]byte
 	if masked {
 		if _, err := io.ReadFull(r, mask[:]); err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 	}
 	payload := make([]byte, length)
 	if _, err := io.ReadFull(r, payload); err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	if masked {
 		for i := range payload {
 			payload[i] ^= mask[i%4]
 		}
 	}
-	return payload, nil
+	return opcode, payload, nil
 }
 
 func startMockHTTPConnectProxy(t *testing.T, wantUser, wantPass string) (addr string, calls func() int) {
@@ -446,9 +472,11 @@ func useMockSubscribeServer(t *testing.T, addr string, tlsCfg *tls.Config) {
 	t.Helper()
 	origURL := appstoreSubscribeURLVar
 	origTLS := appstoreSubscribeTLSConfig
+	stopAllAppstoreSubscriptions()
 	appstoreSubscribeURLVar = "wss://" + addr + "/pcyyb/subscribe"
 	appstoreSubscribeTLSConfig = tlsCfg
 	t.Cleanup(func() {
+		stopAllAppstoreSubscriptions()
 		appstoreSubscribeURLVar = origURL
 		appstoreSubscribeTLSConfig = origTLS
 	})
@@ -457,6 +485,7 @@ func useMockSubscribeServer(t *testing.T, addr string, tlsCfg *tls.Config) {
 func TestAppstoreDeviceRegisterDirectAndViaAuthenticatedProxies(t *testing.T) {
 	wsAddr, tlsCfg, frames := startMockSubscribeWSServer(t)
 	useMockSubscribeServer(t, wsAddr, tlsCfg)
+	stubMintPCQimei36(t)
 
 	t.Setenv("HTTPS_PROXY", "")
 	t.Setenv("https_proxy", "")
@@ -532,17 +561,34 @@ func TestAppstoreDeviceRegisterDirectAndViaAuthenticatedProxies(t *testing.T) {
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
 		gotFrames = frames()
-		if len(gotFrames) >= 6 {
+		if len(gotFrames) >= 18 {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if len(gotFrames) != 6 {
-		t.Fatalf("recorded frame count = %d, want 6", len(gotFrames))
+	if len(gotFrames) != 18 {
+		t.Fatalf("recorded frame count = %d, want 18 (6 connections x register+ping+attribute)", len(gotFrames))
 	}
 	for i, f := range gotFrames {
-		if !hex32RE.MatchString(f.GUID) || f.Type != 2 {
-			t.Fatalf("frame[%d] = %+v, want valid guid and type=2", i, f)
+		switch i % 3 {
+		case 0:
+			// type=1 登记帧。
+			if f.Opcode != wsOpcodeText || f.Type != 1 || f.Qimei == "" {
+				t.Fatalf("frame[%d] = %+v, want text type=1 register with qimei36", i, f)
+			}
+		case 1:
+			// type=2 心跳帧。
+			if f.Opcode != wsOpcodePing || f.Type != 2 {
+				t.Fatalf("frame[%d] = %+v, want ping type=2 heartbeat", i, f)
+			}
+		case 2:
+			// type=5 设备属性帧。
+			if f.Opcode != wsOpcodeText || f.Type != 5 {
+				t.Fatalf("frame[%d] = %+v, want text type=5 attribute", i, f)
+			}
+		}
+		if !hex32RE.MatchString(f.GUID) {
+			t.Fatalf("frame[%d] = %+v, want valid guid", i, f)
 		}
 	}
 }

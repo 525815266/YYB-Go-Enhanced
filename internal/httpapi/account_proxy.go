@@ -68,8 +68,9 @@ type qrLoginSession struct {
 	// depend on the QR cache directory being writable in a container.
 	ImageBytes []byte
 	// mu serializes cancellation with the final account write in confirm.
-	mu        sync.Mutex
-	cancelled bool
+	mu               sync.Mutex
+	cancelled        bool
+	callbackRejected bool
 }
 
 type accountProxyLease struct {
@@ -389,9 +390,20 @@ func (a *App) accountExistsBeforeScan(ctx context.Context, openID string) (bool,
 }
 
 func (a *App) saveNewAccountProxy(ctx context.Context, accountID int64, existed bool, body accountProxyIn, normalized proxysource.Spec) error {
-	if existed || body.ScanOnly {
+	if body.ScanOnly || existed && normalized.Mode != "static" {
 		return nil
 	}
+	if existed {
+		setting, err := a.db.AccountProxySettingOrDefault(ctx, accountID)
+		if err != nil {
+			return err
+		}
+		// A nil protocol mode preserves the existing routing policy in the store.
+		body.RefreshAheadMinutes = setting.RefreshAheadSeconds / 60
+	}
 	_, err := a.saveAccountProxyInput(ctx, accountID, body, normalized)
+	if err == nil {
+		a.invalidateProxyLease(accountID)
+	}
 	return err
 }

@@ -10,6 +10,12 @@ import (
 
 	"yyb_go/internal/eventlog"
 	"yyb_go/internal/protocol"
+	"yyb_go/internal/qr"
+)
+
+const (
+	appstorePingIntervalSettingKey = "appstore_ping_interval_s"
+	appstorePingTimeoutSettingKey  = "appstore_ping_timeout_s"
 )
 
 // Runtime settings: the operator-facing surface for values that used to be
@@ -20,16 +26,18 @@ import (
 // env-only on purpose.
 
 type runtimeSettingsIn struct {
-	MinGapMS             *int64 `json:"code_min_gap_ms"`
-	MaxWaitMS            *int64 `json:"code_max_wait_ms"`
-	LoginBudget          *int64 `json:"login_budget"`
-	LoginWindowMS        *int64 `json:"login_window_ms"`
-	FreshWindowMS        *int64 `json:"fresh_session_window_ms"`
-	RecoveryCooldownMS   *int64 `json:"recovery_cooldown_ms"`
-	DynamicDenyEnabled   *bool  `json:"dynamic_deny_enabled"`
-	DynamicDenyThreshold *int64 `json:"dynamic_deny_threshold"`
-	CodeBurstLimit       *int64 `json:"code_burst_limit"`
-	CodeBurstWindowMS    *int64 `json:"code_burst_window_ms"`
+	MinGapMS              *int64 `json:"code_min_gap_ms"`
+	MaxWaitMS             *int64 `json:"code_max_wait_ms"`
+	LoginBudget           *int64 `json:"login_budget"`
+	LoginWindowMS         *int64 `json:"login_window_ms"`
+	FreshWindowMS         *int64 `json:"fresh_session_window_ms"`
+	RecoveryCooldownMS    *int64 `json:"recovery_cooldown_ms"`
+	DynamicDenyEnabled    *bool  `json:"dynamic_deny_enabled"`
+	DynamicDenyThreshold  *int64 `json:"dynamic_deny_threshold"`
+	CodeBurstLimit        *int64 `json:"code_burst_limit"`
+	CodeBurstWindowMS     *int64 `json:"code_burst_window_ms"`
+	AppstorePingIntervalS *int64 `json:"appstore_ping_interval_s"`
+	AppstorePingTimeoutS  *int64 `json:"appstore_ping_timeout_s"`
 	// Reset removes the tuning file so every pacing knob returns to the env
 	// defaults. Dynamic-deny and code-burst fields keep their DB settings.
 	Reset bool `json:"reset"`
@@ -71,14 +79,17 @@ func (a *App) runtimeSettingsOut() map[string]any {
 	if a.codeBurst != nil {
 		burstLimit, burstWindow = a.codeBurst.settings()
 	}
+	subActive, subConnected, subInterval, subTimeout := qr.SubscriptionSummary()
 	return map[string]any{
 		"effective": map[string]any{
-			"code_min_gap_ms":         s.MinGap.Milliseconds(),
-			"code_max_wait_ms":        s.MaxWait.Milliseconds(),
-			"login_budget":            s.LoginBudget,
-			"login_window_ms":         s.LoginWindow.Milliseconds(),
-			"fresh_session_window_ms": s.FreshWindow.Milliseconds(),
-			"recovery_cooldown_ms":    s.RecoveryCooldown.Milliseconds(),
+			"code_min_gap_ms":          s.MinGap.Milliseconds(),
+			"code_max_wait_ms":         s.MaxWait.Milliseconds(),
+			"login_budget":             s.LoginBudget,
+			"login_window_ms":          s.LoginWindow.Milliseconds(),
+			"fresh_session_window_ms":  s.FreshWindow.Milliseconds(),
+			"recovery_cooldown_ms":     s.RecoveryCooldown.Milliseconds(),
+			"appstore_ping_interval_s": int64(subInterval / time.Second),
+			"appstore_ping_timeout_s":  int64(subTimeout / time.Second),
 		},
 		"defaults": map[string]any{
 			"code_min_gap_ms":         cfg.CodeMinGap.Milliseconds(),
@@ -102,6 +113,12 @@ func (a *App) runtimeSettingsOut() map[string]any {
 		"code_burst": map[string]any{
 			"limit":     burstLimit,
 			"window_ms": burstWindow.Milliseconds(),
+		},
+		"subscription": map[string]any{
+			"active":          subActive,
+			"connected":       subConnected,
+			"ping_interval_s": int64(subInterval / time.Second),
+			"ping_timeout_s":  int64(subTimeout / time.Second),
 		},
 		"notes": []string{
 			"取码间隔/排队等待/登录预算/新鲜会话窗口写入数据库旁的 tuning.json，1 秒内生效并保留到重启之后",
@@ -133,6 +150,18 @@ func (a *App) applyRuntimeSettings(r *http.Request, body runtimeSettingsIn) erro
 	if body.CodeBurstWindowMS != nil {
 		if *body.CodeBurstWindowMS < codeBurstMinWindow.Milliseconds() || *body.CodeBurstWindowMS > codeBurstMaxWindow.Milliseconds() {
 			return fmt.Errorf("取码频控窗口需在 %d-%d 毫秒之间", codeBurstMinWindow.Milliseconds(), codeBurstMaxWindow.Milliseconds())
+		}
+	}
+	if body.AppstorePingIntervalS != nil {
+		minS, maxS := int64(qr.MinAppstorePingInterval/time.Second), int64(qr.MaxAppstorePingInterval/time.Second)
+		if *body.AppstorePingIntervalS < minS || *body.AppstorePingIntervalS > maxS {
+			return fmt.Errorf("订阅心跳周期需在 %d-%d 秒之间", minS, maxS)
+		}
+	}
+	if body.AppstorePingTimeoutS != nil {
+		minS, maxS := int64(qr.MinAppstorePingTimeout/time.Second), int64(qr.MaxAppstorePingTimeout/time.Second)
+		if *body.AppstorePingTimeoutS < minS || *body.AppstorePingTimeoutS > maxS {
+			return fmt.Errorf("心跳响应超时需在 %d-%d 秒之间", minS, maxS)
 		}
 	}
 	if body.Reset {
@@ -177,6 +206,26 @@ func (a *App) applyRuntimeSettings(r *http.Request, body runtimeSettingsIn) erro
 		if a.codeBurst != nil {
 			a.codeBurst.configure(limit, window)
 		}
+	}
+	if body.AppstorePingIntervalS != nil || body.AppstorePingTimeoutS != nil {
+		_, _, curInterval, curTimeout := qr.SubscriptionSummary()
+		if body.AppstorePingIntervalS != nil {
+			curInterval = time.Duration(*body.AppstorePingIntervalS) * time.Second
+			if a.db != nil {
+				if err := a.db.SetSetting(r.Context(), appstorePingIntervalSettingKey, strconv.FormatInt(*body.AppstorePingIntervalS, 10)); err != nil {
+					return fmt.Errorf("保存订阅心跳周期失败: %w", err)
+				}
+			}
+		}
+		if body.AppstorePingTimeoutS != nil {
+			curTimeout = time.Duration(*body.AppstorePingTimeoutS) * time.Second
+			if a.db != nil {
+				if err := a.db.SetSetting(r.Context(), appstorePingTimeoutSettingKey, strconv.FormatInt(*body.AppstorePingTimeoutS, 10)); err != nil {
+					return fmt.Errorf("保存心跳响应超时失败: %w", err)
+				}
+			}
+		}
+		qr.ConfigureAppstoreSubscription(curInterval, curTimeout)
 	}
 	return nil
 }

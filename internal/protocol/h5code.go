@@ -19,8 +19,9 @@ import (
 // (docs/h5-legacy-session-compare-20261031.md) verified that the existing YYB
 // session carries the /cgi-bin/mmbiz-bin/oauth_authorize CGI (command 1254)
 // and returns the redirect with a code that matches the requested callback and
-// state. This file wires that verified path into the pool; the A8Key 5112
-// route stays an audit-only compatibility path.
+// state. This file wires that verified path into the pool. When direct
+// authorization returns an explicit -12028 rejection without issuing a code,
+// GetH5Code falls back to the A8Key authorization route in h5_a8key.go.
 
 const (
 	h5OAuthCmdID = 1254
@@ -79,8 +80,21 @@ func (p *Pool) GetH5Code(ctx context.Context, loginBuffer string, request oauth.
 	result, err := p.requestH5OAuthCode(ctx, st, strings.TrimSpace(request.AppID), auth)
 	if err == nil {
 		p.markSessionVerified(firstAccount(expected), accountID, st)
+		return result, nil
 	}
-	return result, err
+	// Direct authorization failed with business code -12028 without issuing a
+	// code; fall back to the A8Key authorization route. Other business
+	// rejections are not retried on another route.
+	var rejected *ErrH5OAuthBusinessRejected
+	if errors.As(err, &rejected) && rejected.Ret == -12028 {
+		a8Result, a8Err := p.requestH5OAuthCodeA8Key(ctx, st, strings.TrimSpace(request.AppID), auth)
+		if a8Err == nil {
+			p.markSessionVerified(firstAccount(expected), accountID, st)
+			return a8Result, nil
+		}
+		return nil, a8Err
+	}
+	return nil, err
 }
 
 func (p *Pool) requestH5OAuthCode(ctx context.Context, st WmpfSession, appID string, auth oauth.Result) (map[string]any, error) {
@@ -98,6 +112,12 @@ func (p *Pool) requestH5OAuthCode(ctx context.Context, st WmpfSession, appID str
 	// decrypt failure cannot prove a confirmation was not processed.
 	_, reply, err := p.sendEnvelopeWithReplay(ctx, st, envelope, false)
 	if err != nil {
+		if IsApplicationRequestRejection(err) {
+			// Explicit shortlink -14: the envelope was rejected before any
+			// authorization ran, so another channel of the same WeChat may
+			// answer. Let fleet dispatch see the application rejection.
+			return nil, err
+		}
 		return nil, &H5AuthorizationAttemptError{Cause: wrapTimeoutStage("shortlink_exchange", err)}
 	}
 	code, err := parseH5OAuthResult(reply, callback, auth.State, 0)

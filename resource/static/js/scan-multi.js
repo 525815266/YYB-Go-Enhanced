@@ -434,15 +434,23 @@
       if (ref) {
         try {
           await loadBase(ref);
+          const titleEl = document.querySelector('.brand h1');
+          const descEl = document.querySelector('.brand p');
+          if (titleEl) titleEl.textContent = `更新 / 补扫：${labelOf(base.primary)}`;
+          if (descEl) descEl.textContent = `账号 ID ${base.primary.id} · 更新渠道授权`;
           // Updating an existing group must use one server transaction, not
           // save a standalone account followed by a best-effort browser bind.
           const result = await cfg.api('POST', '/api/account-links', {kind:'update',ref:String(base.primary.id),allow_multi_channel:true});
           location.replace(result.url);
           return;
         } catch (error) {
-          $('multiScanHint').textContent = `补扫未开始：${error.message}。原账号未修改，请返回控制台使用或作废已有授权链接后重试。`;
-          toggle.disabled = true;
-          $('qrWrap').textContent = '未创建新的扫码授权';
+          const existing = error && error.status === 409 && Array.isArray(error.data?.existing) ? error.data.existing : [];
+          const reusableMulti = existing.find(item => item && item.allow_multi_channel && item.url);
+          if (reusableMulti) {
+            location.replace(reusableMulti.url);
+            return;
+          }
+          renderExistingLinkConflict(existing, error);
           return;
         }
       }
@@ -451,6 +459,106 @@
     } finally {
       release();
     }
+  }
+
+  function renderExistingLinkConflict(existing, error) {
+    const titleEl = document.querySelector('.brand h1');
+    const descEl = document.querySelector('.brand p');
+    if (base) {
+      document.title = `更新 / 补扫 ${labelOf(base.primary)} - YYB Go`;
+      if (titleEl) titleEl.textContent = `更新 / 补扫：${labelOf(base.primary)}`;
+      if (descEl) descEl.textContent = `账号 ID ${base.primary.id} · 存在未消费更新链接`;
+      $('authMethodDescription').textContent = `账号 ID ${base.primary.id}（${labelOf(base.primary)}）存在未消费更新链接，暂未创建新的扫码任务`;
+    } else {
+      $('authMethodDescription').textContent = '无法开始账号更新扫码';
+    }
+    const hintText = existing.length
+      ? '检测到该账号已有未消费的更新链接；使用原链接或一键作废旧链接后即可开始多渠道扫码。'
+      : `补扫未开始：${error.message}。原账号未修改，请返回控制台使用或作废已有授权链接后重试。`;
+    $('multiScanHint').textContent = hintText;
+    toggle.disabled = true;
+    const refreshBtn = $('refreshBtn');
+    if (refreshBtn) refreshBtn.disabled = true;
+    const productField = $('scanProductField');
+    if (productField) productField.hidden = true;
+    const proxyOptions = $('scanProxyOptions');
+    if (proxyOptions) proxyOptions.hidden = true;
+    const modeSwitch = $('modeSwitch');
+    if (modeSwitch) modeSwitch.hidden = true;
+    $('qrWrap').textContent = '未创建新的扫码授权';
+    if (cfg && typeof cfg.setStatus === 'function') {
+      cfg.setStatus(existing.length ? '该账号已有未消费的更新链接，请在上方处理后继续' : error.message, 'error');
+    }
+    const banner = $('existingLinkBanner');
+    if (!banner) return;
+    banner.hidden = false;
+    banner.replaceChildren();
+
+    const heading = document.createElement('strong');
+    heading.textContent = existing.length
+      ? `检测到 ${existing.length} 条未消费的更新链接`
+      : '未能直接创建多渠道更新链接';
+    const summary = document.createElement('div');
+    summary.textContent = existing.length
+      ? '系统为避免重复覆盖账号授权，已拦截本次新建。可直接打开原更新链接，或一键作废旧链接并立即开启多渠道扫码。'
+      : error.message;
+    banner.append(heading, summary);
+
+    if (existing.length) {
+      const list = document.createElement('div');
+      list.className = 'link-conflict-items';
+      for (const item of existing) {
+        const row = document.createElement('div');
+        row.className = 'link-conflict-item';
+        const channelLabel = item.allow_multi_channel
+          ? '多渠道更新链接'
+          : `${channelInfo(item.product || 'appstore').name} 单渠道更新链接`;
+        const expiry = item.expires_at ? new Date(item.expires_at * 1000).toLocaleString() : '未知';
+        row.textContent = `链接 ${item.id} · ${channelLabel} · 有效期至 ${expiry}`;
+        list.append(row);
+      }
+      banner.append(list);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'link-conflict-actions';
+    if (existing.length && base) {
+      const revokeBtn = document.createElement('button');
+      revokeBtn.type = 'button';
+      revokeBtn.className = 'btn primary';
+      revokeBtn.textContent = '作废旧链接并立即开始多渠道扫码';
+      revokeBtn.addEventListener('click', async () => {
+        revokeBtn.disabled = true;
+        revokeBtn.textContent = '正在处理旧链接…';
+        try {
+          for (const item of existing) {
+            await cfg.api('POST', `/api/account-links/${item.id}/revoke`);
+          }
+          const created = await cfg.api('POST', '/api/account-links', {kind:'update',ref:String(base.primary.id),allow_multi_channel:true});
+          location.replace(created.url);
+        } catch (revokeErr) {
+          revokeBtn.disabled = false;
+          revokeBtn.textContent = '作废旧链接并立即开始多渠道扫码';
+          if (cfg && typeof cfg.setStatus === 'function') cfg.setStatus(`操作失败：${revokeErr.message}`, 'error');
+        }
+      });
+      actions.append(revokeBtn);
+
+      const firstWithURL = existing.find(item => item && item.url);
+      if (firstWithURL) {
+        const openLink = document.createElement('a');
+        openLink.className = 'btn';
+        openLink.href = firstWithURL.url;
+        openLink.textContent = '打开已有更新链接';
+        actions.append(openLink);
+      }
+    }
+    const manageLink = document.createElement('a');
+    manageLink.className = 'btn';
+    manageLink.href = '/account-links';
+    manageLink.textContent = '管理短链接';
+    actions.append(manageLink);
+    banner.append(actions);
   }
 
   window.ScanMulti = {

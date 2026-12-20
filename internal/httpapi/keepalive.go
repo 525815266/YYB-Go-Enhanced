@@ -155,11 +155,18 @@ accountsLoop:
 				}
 				return
 			}
-			a.clearKeepAliveRetry(acc.ID)
-			if refreshed {
-				a.events.Emit("keepalive.renewed", eventlog.ForAccount(acc))
-				log.Printf("keepalive: account id=%d credentials renewed", acc.ID)
+			if !refreshed {
+				if creds := protocol.CredentialsFromMap(acc.Credentials); creds.ExpiresAt > 0 && time.Now().Unix() >= creds.ExpiresAt {
+					now := time.Now()
+					a.setKeepAliveRetry(acc.ID, now.Add(keepAliveFailureBackoff(creds, now)))
+				} else {
+					a.clearKeepAliveRetry(acc.ID)
+				}
+				return
 			}
+			a.clearKeepAliveRetry(acc.ID)
+			a.events.Emit("keepalive.renewed", eventlog.ForAccount(acc))
+			log.Printf("keepalive: account id=%d credentials renewed", acc.ID)
 		}(acc)
 	}
 	wg.Wait()
@@ -294,7 +301,15 @@ func keepAliveFailureBackoff(creds protocol.LoginBufferCredentials, now time.Tim
 		return keepAliveExpiredRetryBackoff
 	}
 	// A five-minute delay would skip the entire official four-minute window.
-	return min(keepAliveRetryBackoff, max(30*time.Second, remaining/2))
+	// Stay below half the remaining lifetime with a margin: the keepalive
+	// ticker is aligned to its own start, so a backoff of exactly remaining/2
+	// makes the next tick arrive milliseconds before retryAt and skips it,
+	// pushing the retry onto the expiry itself.
+	backoff := remaining/2 - 15*time.Second
+	if backoff < 30*time.Second {
+		backoff = 30 * time.Second
+	}
+	return min(keepAliveRetryBackoff, backoff)
 }
 
 func keepAliveAccountTimeout(requestTimeout time.Duration) time.Duration {
@@ -419,14 +434,22 @@ func (a *App) refreshAccountOnce(ctx context.Context, acc *store.WechatAccount, 
 		} else if status == "expired" || status == store.StatusSessionOnly {
 			if status == "expired" {
 				a.invalidateProxyLease(latest.ID)
+				if guid, _ := latest.Credentials["device_guid"].(string); strings.TrimSpace(guid) != "" {
+					a.releaseUnusedDeviceSubscription(ctx, latest.ScanProduct(), guid)
+				}
 			}
 			a.clearKeepAliveRetry(latest.ID)
 			a.notifyOffline(latest, status, err)
 		}
 		return status, false, err
 	}
-	// Save a rotated token before any subsequent upstream request. A cancelled
-	// browser request must not discard a refresh already accepted by the server.
+	// Only a moved expiry or rotated token counts as a renewal; confirmation-only
+	// probes preserve the existing credential state and schedule without rewriting.
+	renewed := refreshed.ExpiresAt != creds.ExpiresAt ||
+		refreshed.AccessToken != creds.AccessToken || refreshed.RefreshToken != creds.RefreshToken
+	if !renewed && accountStatus(latest) == "alive" && !force {
+		return "alive", false, nil
+	}
 	saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	applied, err := a.db.ApplyCredentialRefresh(saveCtx, latest, latest.LoginBuffer, refreshed.ToMap(), "alive")
 	if err != nil || !applied {
@@ -440,30 +463,30 @@ func (a *App) refreshAccountOnce(ctx context.Context, acc *store.WechatAccount, 
 		cancelSave()
 		// Official token keepalive does not obtain a new ILink login buffer.
 		// Buffer recovery happens on demand, when a protocol call needs it.
-		return "alive", true, nil
+		return "alive", renewed, nil
 	}
 	saved, err := a.db.GetAccount(saveCtx, latest.ID)
 	cancelSave()
 	if err != nil {
-		return "alive", true, err
+		return "alive", renewed, err
 	}
 	if saved.OpenID != latest.OpenID || protocol.CredentialsFromMap(saved.Credentials) != refreshed {
-		return "unknown", true, errors.New("account changed after refresh; buffer request skipped")
+		return "unknown", renewed, errors.New("account changed after refresh; buffer request skipped")
 	}
 	buffer, err := a.fetchLoginBufferWithProxy(ctx, refreshed, proxyValue, fallbackDirect)
 	if err != nil {
-		return "alive", true, fmt.Errorf("credentials renewed; fetch login buffer: %w", err)
+		return "alive", renewed, fmt.Errorf("credentials renewed; fetch login buffer: %w", err)
 	}
 	saveCtx, cancelSave = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancelSave()
 	applied, err = a.db.ApplyCredentialRefresh(saveCtx, saved, buffer, saved.Credentials, "alive")
 	if err != nil {
-		return "alive", true, err
+		return "alive", renewed, err
 	}
 	if !applied {
-		return "unknown", true, errors.New("account changed while fetching login buffer; result discarded")
+		return "unknown", renewed, errors.New("account changed while fetching login buffer; result discarded")
 	}
-	return "alive", true, nil
+	return "alive", renewed, nil
 }
 
 // setAccountStatus applies the lifecycle side effects for an account status
@@ -479,6 +502,11 @@ func (a *App) setAccountStatus(ctx context.Context, accountID int64, status stri
 		a.invalidateProxyLease(accountID)
 		a.clearKeepAliveRetry(accountID)
 		a.circuit.forget(accountID)
+		if acc, err := a.db.GetAccount(ctx, accountID); err == nil && acc != nil {
+			if guid, _ := acc.Credentials["device_guid"].(string); guid != "" {
+				a.releaseUnusedDeviceSubscription(ctx, acc.ScanProduct(), guid)
+			}
+		}
 	}
 	return nil
 }

@@ -77,7 +77,13 @@
     .location-suggestion span { display:block; margin-top:2px; font-size:12px; }
     .location-actions { display:flex; gap:6px; flex:0 0 auto; }
     .auth-note { margin:12px 0 0; padding:10px 12px; border:1px solid #c9d9e8; border-radius:var(--radius); background:#f1f7fc; color:#254b6d; font-size:12px; line-height:1.55; }
-    @media (max-width:720px) { .topbar { padding:10px 16px; } .brand p { display:none; } main { margin:16px auto; grid-template-columns:1fr; } .actions .btn { flex:1 1 140px; } .proxy-grid { grid-template-columns:1fr; } .proxy-wide { grid-column:auto; } }
+    .link-conflict-banner { margin:16px 20px 0; padding:12px 14px; border:1px solid #e6b8b8; border-radius:var(--radius); background:#fdf2f2; color:#7a2222; display:grid; gap:10px; font-size:13px; line-height:1.5; }
+    .link-conflict-banner[hidden] { display:none; }
+    .link-conflict-banner strong { font-size:14px; color:#691919; }
+    .link-conflict-items { display:grid; gap:6px; }
+    .link-conflict-item { padding:7px 10px; border:1px solid #efd2d2; border-radius:6px; background:#fff; color:var(--ink); font-size:12px; overflow-wrap:anywhere; }
+    .link-conflict-actions { display:flex; flex-wrap:wrap; gap:8px; }
+    @media (max-width:720px) { .topbar { padding:10px 16px; } .brand p { display:none; } main { margin:16px auto; grid-template-columns:1fr; } .actions .btn { flex:1 1 140px; } .proxy-grid { grid-template-columns:1fr; } .proxy-wide { grid-column:auto; } .link-conflict-banner { margin:12px 16px 0; } }
     @media (min-width:1280px) {
       main { grid-template-columns:minmax(0,1fr) minmax(320px,360px); align-items:stretch; }
       body:not(.multi-on) .auth-panel > .body { grid-template-columns:minmax(0,1fr) 280px; grid-template-rows:auto auto auto minmax(0,1fr) auto; column-gap:32px; }
@@ -100,6 +106,7 @@
   <main>
     <section class="panel auth-panel">
       <div class="head"><h2>微信授权</h2><p id="authMethodDescription">正在读取授权方式…</p></div>
+      <div class="link-conflict-banner" id="existingLinkBanner" hidden role="alert"></div>
       <div class="body">
         <div class="multi-field">
           <label class="multi-switch" for="multiScanSwitch"><input type="checkbox" id="multiScanSwitch" role="switch" autocomplete="off"><span class="multi-track" aria-hidden="true"></span><span>多渠道扫码</span></label>
@@ -224,9 +231,17 @@
     </section>
   </main>
   <script src="/static/js/scan-channel.js?v=094"></script>
-  <script src="/static/js/scan-multi.js?v=20261214"></script>
+  <script src="/static/js/scan-multi.js?v=20261215"></script>
   <script>
     const $ = id => document.getElementById(id);
+    if (new URLSearchParams(location.search).get('ref')) {
+      document.title = '更新 / 补扫账号 - YYB Go';
+      const titleEl = document.querySelector('.brand h1');
+      const descEl = document.querySelector('.brand p');
+      if (titleEl) titleEl.textContent = '更新 / 补扫账号';
+      if (descEl) descEl.textContent = '为已有账号补充或更新渠道授权';
+      $('authMethodDescription').textContent = '正在准备账号更新授权…';
+    }
     const QR_TTL = 110;
     const PC_LOGIN_ENABLED = __YYB_PC_LOGIN_ENABLED__;
     let sid = null, account = null, pollTimer = null, countdownTimer = null, seconds = 0, pollBusy = false;
@@ -239,7 +254,16 @@
 	function formProxyPayload(){ const mode=$('scanProxyMode').value,profileMode=mode==="profile",province=$('scanProvince'),city=$('scanCity').value; return {mode:profileMode?"api":mode,proxy_type:$('scanProxyType').value,static_proxy:$('scanStaticProxy').value.trim(),api_url:$('scanProxyAPI').value.trim(),provider_profile_id:profileMode&&$('scanProxyProfile').value?Number($('scanProxyProfile').value):null,region_code:profileMode?(city||province.value):"",region_province:profileMode&&province.value!=="all"?province.options[province.selectedIndex]?.text||"":"",region_city:profileMode&&city?$('scanCity').options[$('scanCity').selectedIndex]?.text||"":"",refresh_ahead_minutes:5,scan_only:mode!=="direct"&&$('scanOnly').checked}; }
 	function proxyPayload(product){ return {...appliedProxy,product:product||$('scanProduct').value}; }
 	function proxyChoiceLabel(){const mode=$('scanProxyMode').value;if(mode==="direct")return "直连";if(mode==="static")return "静态代理";if(mode==="api")return "自定义动态 API";const profile=$('scanProxyProfile').options[$('scanProxyProfile').selectedIndex]?.text||"供应商配置",region=$('scanCity').value?$('scanCity').options[$('scanCity').selectedIndex]?.text:$('scanProvince').options[$('scanProvince').selectedIndex]?.text||"全国";return `${profile} · ${region}`;}
-	function showProxyChoice(){ $('scanOnlyGroup').hidden=$('scanProxyMode').value==='direct'; const scanOnly=!$('scanOnlyGroup').hidden&&$('scanOnly').checked; $('scanProxyMessage').textContent=scanOnly?`本次授权使用 ${proxyChoiceLabel()}，成功后服务器直连保活。`:`新账号将使用：${proxyChoiceLabel()}。已有账号重扫时保留原代理。`; }
+	function showProxyChoice(){
+	  const mode=$('scanProxyMode').value;
+	  $('scanOnlyGroup').hidden=mode==='direct';
+	  const scanOnly=!$('scanOnlyGroup').hidden&&$('scanOnly').checked;
+	  $('scanProxyMessage').textContent=scanOnly
+	    ? `本次授权使用 ${proxyChoiceLabel()}，成功后服务器直连保活。`
+	    : mode==='static'
+	      ? `扫码成功后保存 ${proxyChoiceLabel()}，已有账号会更新代理地址。`
+	      : `新账号将使用 ${proxyChoiceLabel()}。已有账号重扫时保留原代理。`;
+	}
 	function toggleProxyFields(){ const mode=$('scanProxyMode').value; $('scanStaticProxyGroup').hidden=mode!=="static"; $('scanProxyAPIGroup').hidden=mode!=="api"; $('scanProxyProfileGroup').hidden=mode!=="profile"; $('scanProvinceGroup').hidden=mode!=="profile"; $('scanCityGroup').hidden=mode!=="profile"; $('scanProxyType').disabled=mode==="direct"||mode==="profile";showProxyChoice(); }
 	async function loadScanCities(province){
 		const select=$('scanCity');
@@ -450,7 +474,7 @@
 		if(scanStarted)return;
 		scanStarted=true;
 		$('refreshBtn').disabled=false;
-		if(window.ScanMulti)return ScanMulti.init({api,proxyPayload,showAccount,stopSingle,startSingle});
+		if(window.ScanMulti)return ScanMulti.init({api,proxyPayload,showAccount,stopSingle,startSingle,setStatus});
 		startSingle();
 	}
 	$('scanOnly').addEventListener('change',showProxyChoice);

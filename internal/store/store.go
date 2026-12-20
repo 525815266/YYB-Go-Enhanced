@@ -173,24 +173,32 @@ type WechatAccount struct {
 	credentialJSON sql.NullString
 }
 
+type AccountHeartbeat struct {
+	Connected       bool  `json:"connected"`
+	IntervalSeconds int64 `json:"interval_seconds"`
+	LastPingAt      int64 `json:"last_ping_at,omitempty"`
+	NextPingAt      int64 `json:"next_ping_at,omitempty"`
+}
+
 type AccountPublic struct {
-	ScanProduct            string  `json:"scan_product"`
-	FleetPrimaryID         *int64  `json:"fleet_primary_id"`
-	ID                     int64   `json:"id"`
-	OpenID                 string  `json:"openid"`
-	UIN                    *int64  `json:"uin"`
-	Alias                  *string `json:"alias"`
-	Nickname               *string `json:"nickname"`
-	Remark                 *string `json:"remark"`
-	Avatar                 *string `json:"avatar"`
-	Status                 *string `json:"status"`
-	RefreshTokenObservedAt *int64  `json:"refresh_token_observed_at,omitempty"`
-	CredentialExpiresAt    *int64  `json:"credential_expires_at,omitempty"`
-	CredentialExpiresIn    int64   `json:"credential_expires_in,omitempty"`
-	RescanRecommended      bool    `json:"rescan_recommended"`
-	LastCheckedAt          *int64  `json:"last_checked_at"`
-	CreatedAt              int64   `json:"created_at"`
-	UpdatedAt              int64   `json:"updated_at"`
+	ScanProduct            string            `json:"scan_product"`
+	FleetPrimaryID         *int64            `json:"fleet_primary_id"`
+	ID                     int64             `json:"id"`
+	OpenID                 string            `json:"openid"`
+	UIN                    *int64            `json:"uin"`
+	Alias                  *string           `json:"alias"`
+	Nickname               *string           `json:"nickname"`
+	Remark                 *string           `json:"remark"`
+	Avatar                 *string           `json:"avatar"`
+	Status                 *string           `json:"status"`
+	RefreshTokenObservedAt *int64            `json:"refresh_token_observed_at,omitempty"`
+	CredentialExpiresAt    *int64            `json:"credential_expires_at,omitempty"`
+	CredentialExpiresIn    int64             `json:"credential_expires_in,omitempty"`
+	RescanRecommended      bool              `json:"rescan_recommended"`
+	Heartbeat              *AccountHeartbeat `json:"heartbeat,omitempty"`
+	LastCheckedAt          *int64            `json:"last_checked_at"`
+	CreatedAt              int64             `json:"created_at"`
+	UpdatedAt              int64             `json:"updated_at"`
 }
 
 type SessionRow struct {
@@ -1256,14 +1264,29 @@ func stringCredential(values map[string]any, key string) string {
 	return value
 }
 
-// keepChannelMarkers retains only a known, non-secret provider marker when a
-// rejected authorization is wiped. Channel identity must outlive its secrets.
+// keepChannelMarkers retains only known, non-secret channel and device
+// identity fields when a rejected authorization is wiped. Channel and device
+// identity must outlive secrets so subscriptions can be released accurately
+// and rescans can reuse the account's original device identifier.
 func keepChannelMarkers(credentials map[string]any) map[string]any {
+	var out map[string]any
+	ensure := func() map[string]any {
+		if out == nil {
+			out = map[string]any{}
+		}
+		return out
+	}
 	switch provider := stringCredential(credentials, "provider"); provider {
 	case "pcmgr", "gameassist", "qbbrowser", "ldplayer":
-		return map[string]any{"provider": provider}
+		ensure()["provider"] = provider
 	}
-	return nil
+	if guid := stringCredential(credentials, "device_guid"); guid != "" {
+		ensure()["device_guid"] = guid
+	}
+	if qimei := stringCredential(credentials, "device_qimei36"); qimei != "" {
+		ensure()["device_qimei36"] = qimei
+	}
+	return out
 }
 
 func int64Credential(values map[string]any, key string) int64 {

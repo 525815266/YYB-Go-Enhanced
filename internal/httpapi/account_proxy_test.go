@@ -373,6 +373,45 @@ func TestExistingAccountRescanPreservesProxySetting(t *testing.T) {
 	}
 }
 
+func TestExistingAccountRescanUpdatesOnlyPersistentStaticProxy(t *testing.T) {
+	app, err := NewApp(Config{ResourceRoot: t.TempDir(), RequestTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	ctx := context.Background()
+	account, err := app.db.UpsertAccount(ctx, "static-rescan", "test-buffer", nil, nil, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := "direct"
+	oldProxy := "socks5://192.0.2.1:1080"
+	newProxy := "socks5://192.0.2.2:1080"
+	_, err = app.db.UpsertAccountProxySetting(ctx, account.ID, "static", "socks5", oldProxy, "", nil, "", "", "", 600, &policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := proxysource.NormalizeSpec(proxysource.Spec{Mode: "static", ProxyType: "socks5", StaticProxy: newProxy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		scanOnly bool
+		want     string
+	}{{true, oldProxy}, {false, newProxy}} {
+		if err := app.saveNewAccountProxy(ctx, account.ID, true, accountProxyIn{ScanOnly: test.scanOnly}, spec); err != nil {
+			t.Fatal(err)
+		}
+		setting, err := app.db.GetAccountProxySetting(ctx, account.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if setting.StaticProxy != test.want || setting.ProtocolProxyMode != policy || setting.RefreshAheadSeconds != 600 {
+			t.Fatalf("scanOnly=%t: proxy persistence or previous policy is incorrect", test.scanOnly)
+		}
+	}
+}
+
 func TestWXAppCallUsesExistingLoginBufferBeforeRefreshing(t *testing.T) {
 	t.Setenv("GIN_MODE", "test")
 	app, err := NewApp(Config{ResourceRoot: t.TempDir(), RequestTimeout: time.Second})

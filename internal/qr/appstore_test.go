@@ -195,8 +195,12 @@ func TestAppstoreCallbackSendsClientIdentityHeadersAndCookies(t *testing.T) {
 			switch r.URL.Path {
 			case "/pc_yyb/pcyyb_oauth":
 				qimei := assertCallbackIdentityHeaders(t, r, state)
-				if seenGUIDs[state] || seenQimeis[qimei] {
-					t.Fatalf("expected distinct dynamic identity per session: guid=%s qimei=%s", state, qimei)
+				// guid 每会话独立，qimei36 要求非空。
+				if seenGUIDs[state] {
+					t.Fatalf("expected distinct guid per session: guid=%s", state)
+				}
+				if qimei == "" {
+					t.Fatalf("expected non-empty qimei36 cookie")
 				}
 				seenGUIDs[state] = true
 				seenQimeis[qimei] = true
@@ -311,8 +315,11 @@ func TestQuickAppstoreLoginSendsRequiredCallbackHeaders(t *testing.T) {
 		t.Fatalf("DeviceGUID = %q, want %q", res.Credentials.DeviceGUID, gotState)
 	}
 
-	const bound = "3fe3a92a0f5c32debd8dc2f8df1c2192"
-	resBound, err := c.GetLoginBufferFromCodeForProductDevice(context.Background(), "quick-code-2", "appstore", bound, bound, "")
+	const (
+		bound      = "3fe3a92a0f5c32debd8dc2f8df1c2192"
+		boundQimei = "a1b2c3d4e5f6a1b2c3d4e5f630001b2c3d4e" // PC 3000 型
+	)
+	resBound, err := c.GetLoginBufferFromCodeForProductDevice(context.Background(), "quick-code-2", "appstore", bound, bound, boundQimei)
 	if err != nil {
 		t.Fatalf("GetLoginBufferFromCodeForProductDevice() error = %v", err)
 	}

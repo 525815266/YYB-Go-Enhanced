@@ -8,9 +8,10 @@ import (
 	"crypto/sha1"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -18,11 +19,13 @@ import (
 	"strings"
 	"time"
 
+	"yyb_go/internal/gameassist"
 	"yyb_go/internal/protocol"
 )
 
 const (
 	appstoreSubscribeURL    = "wss://yybadaccessuse.3g.qq.com/pcyyb/subscribe"
+	syzsSubscribeURL        = "wss://yybadaccessuse.3g.qq.com/syzs/subscribe"
 	appstoreRegisterTimeout = 15 * time.Second
 	websocketGUID           = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 )
@@ -40,8 +43,10 @@ type appstoreDialOptions struct {
 
 var (
 	appstoreSubscribeURLVar    = appstoreSubscribeURL
+	syzsSubscribeURLVar        = syzsSubscribeURL
 	appstoreSubscribeTLSConfig *tls.Config
-	registerAppstoreGUIDFn     = appstoreSubscribePing
+	registerAppstoreGUIDFn     = registerAppstoreGUID
+	registerSyzsGUIDFn         = registerSyzsGUID
 )
 
 func normalizeAppstoreGUID(raw string) (string, error) {
@@ -80,9 +85,16 @@ func newAppstoreGUID() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
+// derivedQimei36 按 guid 派生备用设备标识。
+func derivedQimei36(guid string) string {
+	sum := sha1Sum([]byte("yyb:appstore-device:" + guid))
+	return hex.EncodeToString(sum[:18])
+}
+
 // resolveAppstoreDevice 为当前会话分配或复用已登记的设备 guid：
-// - boundGUID 非空时校验并复用账号既有设备标识（必要时补发心跳登记）；
-// - 为空时生成新的 UUIDv4，并通过 subscribe 通道发送心跳帧完成登记。
+// - boundGUID 非空时校验并复用账号既有设备标识（必要时为其拉起订阅守护连接）；
+// - 为空时生成新的 UUIDv4，并建立常驻订阅连接完成登记。
+// 两种路径都保证返回非空 Qimei36，且与登记消息携带的 qimei36 完全一致。
 func resolveAppstoreDevice(ctx context.Context, boundGUID, boundQimei string, opts appstoreDialOptions, ensureRegistered, offline bool) (appstoreDevice, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -92,14 +104,39 @@ func resolveAppstoreDevice(ctx context.Context, boundGUID, boundQimei string, op
 		if err != nil {
 			return appstoreDevice{}, err
 		}
+		// 配置了真实设备 qimei36 时：保留账号独立 guid，统一使用该设备的
+		// qimei36 与配套灯塔 Cookie（见 appstoreDeviceCookies）。
+		if profile := currentAppstoreProfile(); profile.Qimei36 != "" {
+			if ensureRegistered && !offline {
+				if err := registerExistingAppstoreGUID(ctx, guid, profile.Qimei36, opts); err != nil {
+					return appstoreDevice{}, err
+				}
+			}
+			return appstoreDevice{GUID: guid, Qimei36: profile.Qimei36}, nil
+		}
+		qimei36 := normalizeAppstoreQimei36(boundQimei)
+		// 以下情形丢弃旧设备标识，为账号既有 guid 重新签发独立 PC 型 qimei36：
+		//   - 缺失或旧共享值（已风控）；
+		//   - 非 PC 型（Web/安卓 1000 型，PC 网关直接 403）。
+		if qimei36 == "" || IsLegacySharedAppstoreQimei36(qimei36) || !IsPCAppstoreQimei36(qimei36) {
+			if offline {
+				newGUID, gerr := newAppstoreGUID()
+				if gerr != nil {
+					return appstoreDevice{}, fmt.Errorf("生成设备 guid 失败: %w", gerr)
+				}
+				return appstoreDevice{GUID: newGUID, Qimei36: derivedQimei36(newGUID)}, nil
+			}
+			// 账号 guid 保持不变，仅为该 guid 签发独立的真实 PC 型 qimei36。
+			return mintAppstoreDeviceForGUID(ctx, guid, opts)
+		}
 		if ensureRegistered && !offline {
-			if err := registerExistingAppstoreGUID(ctx, guid, opts); err != nil {
+			if err := registerExistingAppstoreGUID(ctx, guid, qimei36, opts); err != nil {
 				return appstoreDevice{}, err
 			}
 		}
 		return appstoreDevice{
 			GUID:    guid,
-			Qimei36: normalizeAppstoreQimei36(boundQimei),
+			Qimei36: qimei36,
 		}, nil
 	}
 	if offline {
@@ -107,12 +144,12 @@ func resolveAppstoreDevice(ctx context.Context, boundGUID, boundQimei string, op
 		if err != nil {
 			return appstoreDevice{}, fmt.Errorf("生成设备 guid 失败: %w", err)
 		}
-		return appstoreDevice{GUID: guid}, nil
+		return appstoreDevice{GUID: guid, Qimei36: EffectiveAppstoreQimei36(guid, "")}, nil
 	}
-	return mintAppstoreDevice(ctx, opts)
+	return mintAppstoreDeviceForGUID(ctx, "", opts)
 }
 
-func registerExistingAppstoreGUID(ctx context.Context, guid string, opts appstoreDialOptions) error {
+func registerExistingAppstoreGUID(ctx context.Context, guid, qimei36 string, opts appstoreDialOptions) error {
 	if opts.Timeout <= 0 {
 		opts.Timeout = appstoreRegisterTimeout
 	}
@@ -121,7 +158,7 @@ func registerExistingAppstoreGUID(ctx context.Context, guid string, opts appstor
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("登记应用宝设备 guid 失败: %w", err)
 		}
-		if err := registerAppstoreGUIDFn(ctx, guid, opts); err == nil {
+		if err := registerAppstoreGUIDFn(ctx, guid, qimei36, opts); err == nil {
 			return nil
 		} else {
 			lastErr = err
@@ -137,57 +174,71 @@ func registerExistingAppstoreGUID(ctx context.Context, guid string, opts appstor
 	return fmt.Errorf("登记应用宝设备 guid 失败: %w", lastErr)
 }
 
+// mintAppstoreDevice 为新账号签发整套设备身份：每账号独立 guid + 真实 PC 型 qimei36。
 func mintAppstoreDevice(ctx context.Context, opts appstoreDialOptions) (appstoreDevice, error) {
+	return mintAppstoreDeviceForGUID(ctx, "", opts)
+}
+
+// mintAppstoreDeviceForGUID 为指定账号 guid 签发独立 qimei36 并完成订阅登记：
+//   - qimei36 通过 snowflake cpt=1 注册签发（画像绑定该 guid，服务端按 guid
+//     落库，同一 guid 重签稳定返回同一枚 qimei36）；
+//   - guid 为空时生成新的独立 UUIDv4（绝不跨账号共享设备身份）；
+//   - 签发或登记失败时整体重试；派生假 qimei36 已被网关拒绝（-107），
+//     因此签发失败直接返回错误，不再回退。
+func mintAppstoreDeviceForGUID(ctx context.Context, guid string, opts appstoreDialOptions) (appstoreDevice, error) {
 	if opts.Timeout <= 0 {
 		opts.Timeout = appstoreRegisterTimeout
+	}
+	if guid != "" {
+		normalized, err := normalizeAppstoreGUID(guid)
+		if err != nil {
+			return appstoreDevice{}, err
+		}
+		guid = normalized
 	}
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return appstoreDevice{}, fmt.Errorf("登记应用宝设备 guid 失败: %w", err)
+			return appstoreDevice{}, fmt.Errorf("签发应用宝设备身份失败: %w", err)
 		}
-		guid, err := newAppstoreGUID()
-		if err != nil {
-			return appstoreDevice{}, fmt.Errorf("生成设备 guid 失败: %w", err)
+		dev, err := mintAppstoreDeviceAttempt(ctx, guid, opts)
+		if err == nil {
+			return dev, nil
 		}
-		if err := registerAppstoreGUIDFn(ctx, guid, opts); err == nil {
-			return appstoreDevice{GUID: guid}, nil
-		} else {
-			lastErr = err
-		}
+		lastErr = err
 		if attempt == 0 {
 			select {
 			case <-time.After(300 * time.Millisecond):
 			case <-ctx.Done():
-				return appstoreDevice{}, fmt.Errorf("登记应用宝设备 guid 失败: %w", ctx.Err())
+				return appstoreDevice{}, fmt.Errorf("签发应用宝设备身份失败: %w", ctx.Err())
 			}
 		}
 	}
-	return appstoreDevice{}, fmt.Errorf("登记应用宝设备 guid 失败: %w", lastErr)
+	return appstoreDevice{}, fmt.Errorf("签发应用宝设备身份失败: %w", lastErr)
 }
 
-func appstoreSubscribePing(ctx context.Context, guid string, opts appstoreDialOptions) error {
-	if opts.Timeout <= 0 {
-		opts.Timeout = appstoreRegisterTimeout
+func mintAppstoreDeviceAttempt(ctx context.Context, guid string, opts appstoreDialOptions) (appstoreDevice, error) {
+	if guid == "" {
+		newGUID, err := newAppstoreGUID()
+		if err != nil {
+			return appstoreDevice{}, fmt.Errorf("生成设备 guid 失败: %w", err)
+		}
+		guid = newGUID
 	}
-	u, err := url.Parse(appstoreSubscribeURLVar)
-	if err != nil {
-		return err
+	// 配置了 YYB_APPSTORE_QIMEI36 时沿用真实设备值（guid 仍保持账号独立）；
+	// 未配置时通过 snowflake 为该 guid 签发独立 PC 型 qimei36。
+	qimei36 := realAppstoreQimei36()
+	if qimei36 == "" {
+		minted, err := mintPCQimei36Fn(ctx, guid, qimeiProxyHTTPClient(opts.ProxyValue, opts.Timeout))
+		if err != nil {
+			return appstoreDevice{}, err
+		}
+		qimei36 = minted.Qimei36
 	}
-	conn, err := dialAppstoreSubscribe(ctx, u, opts)
-	if err != nil {
-		return err
+	if err := registerAppstoreGUIDFn(ctx, guid, qimei36, opts); err != nil {
+		return appstoreDevice{}, err
 	}
-	defer conn.Close()
-
-	if err := wsHandshake(conn, u, opts.Timeout); err != nil {
-		return err
-	}
-	payload, err := json.Marshal(map[string]any{"guid": guid, "type": 2})
-	if err != nil {
-		return err
-	}
-	return wsSendText(conn, string(payload), opts.Timeout)
+	return appstoreDevice{GUID: guid, Qimei36: qimei36}, nil
 }
 
 func dialAppstoreSubscribe(ctx context.Context, u *url.URL, opts appstoreDialOptions) (net.Conn, error) {
@@ -245,50 +296,68 @@ func dialAppstoreSubscribe(ctx context.Context, u *url.URL, opts appstoreDialOpt
 	return conn, nil
 }
 
-func wsHandshake(conn net.Conn, u *url.URL, timeout time.Duration) error {
+func wsHandshake(conn net.Conn, u *url.URL, timeout time.Duration, cookies []appstoreDeviceCookie) (*bufio.Reader, error) {
 	keyBytes := make([]byte, 16)
 	if _, err := rand.Read(keyBytes); err != nil {
-		return err
+		return nil, err
 	}
 	key := base64.StdEncoding.EncodeToString(keyBytes)
 
+	ua := appstoreUserAgent
+	if strings.Contains(u.Path, "/syzs/") {
+		ua = gameassist.CefViewUserAgent
+	}
+	cookieHeader := ""
+	if len(cookies) > 0 {
+		parts := make([]string, 0, len(cookies))
+		for _, c := range cookies {
+			parts = append(parts, c.Name+"="+c.Value)
+		}
+		cookieHeader = "Cookie: " + strings.Join(parts, "; ") + "\r\n"
+	}
 	req := "GET " + u.RequestURI() + " HTTP/1.1\r\n" +
 		"Host: " + u.Host + "\r\n" +
 		"Upgrade: websocket\r\n" +
 		"Connection: Upgrade\r\n" +
 		"Sec-WebSocket-Key: " + key + "\r\n" +
 		"Sec-WebSocket-Version: 13\r\n" +
-		"User-Agent: " + appstoreUserAgent + "\r\n\r\n"
-	if _, err := conn.Write([]byte(req)); err != nil {
-		return fmt.Errorf("发送握手失败: %w", err)
+		"User-Agent: " + ua + "\r\n" +
+		cookieHeader + "\r\n"
+	if err := conn.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
+		return nil, fmt.Errorf("发送握手失败: %w", err)
 	}
+	if _, err := conn.Write([]byte(req)); err != nil {
+		return nil, fmt.Errorf("发送握手失败: %w", err)
+	}
+	_ = conn.SetWriteDeadline(time.Time{})
 
-	conn.SetReadDeadline(time.Now().Add(timeout))
+	_ = conn.SetReadDeadline(time.Now().Add(timeout))
 	br := bufio.NewReader(conn)
 	var respHead []byte
 	for {
 		line, err := br.ReadBytes('\n')
 		if err != nil {
-			return fmt.Errorf("读取握手响应失败: %w", err)
+			return nil, fmt.Errorf("读取握手响应失败: %w", err)
 		}
 		respHead = append(respHead, line...)
 		if len(respHead) > 8192 {
-			return fmt.Errorf("握手响应异常膨胀")
+			return nil, fmt.Errorf("握手响应异常膨胀")
 		}
 		if bytes.Equal(line, []byte("\r\n")) || bytes.Equal(line, []byte("\n")) {
 			break
 		}
 	}
+	_ = conn.SetReadDeadline(time.Time{})
 	head := string(respHead)
 	if !strings.Contains(head, " 101 ") && !strings.Contains(head, "101\r\n") {
 		first := strings.SplitN(head, "\r\n", 2)[0]
-		return fmt.Errorf("subscribe 握手被拒: %s", strings.TrimSpace(first))
+		return nil, fmt.Errorf("subscribe 握手被拒: %s", strings.TrimSpace(first))
 	}
 	want := base64.StdEncoding.EncodeToString(sha1Sum([]byte(key + websocketGUID)))
 	if !strings.Contains(strings.ToLower(head), strings.ToLower(want)) {
-		return fmt.Errorf("subscribe 握手 Accept 校验失败")
+		return nil, fmt.Errorf("subscribe 握手 Accept 校验失败")
 	}
-	return nil
+	return br, nil
 }
 
 func sha1Sum(data []byte) []byte {
@@ -296,13 +365,20 @@ func sha1Sum(data []byte) []byte {
 	return s[:]
 }
 
-func wsSendText(conn net.Conn, payload string, timeout time.Duration) error {
+const (
+	wsOpcodeText  = 0x1
+	wsOpcodeClose = 0x8
+	wsOpcodePing  = 0x9
+	wsOpcodePong  = 0xA
+)
+
+func wsSendFrame(conn net.Conn, opcode byte, payload string, timeout time.Duration) error {
 	var mask [4]byte
 	if _, err := rand.Read(mask[:]); err != nil {
 		return err
 	}
 
-	frame := []byte{0x81}
+	frame := []byte{0x80 | opcode}
 	n := len(payload)
 	switch {
 	case n <= 125:
@@ -324,11 +400,55 @@ func wsSendText(conn net.Conn, payload string, timeout time.Duration) error {
 	}
 	frame = append(frame, body...)
 
-	conn.SetWriteDeadline(time.Now().Add(timeout))
+	_ = conn.SetWriteDeadline(time.Now().Add(timeout))
 	if _, err := conn.Write(frame); err != nil {
 		return fmt.Errorf("发送心跳帧失败: %w", err)
 	}
+	_ = conn.SetWriteDeadline(time.Time{})
 	return nil
+}
+
+func wsReadFrame(r io.Reader) (byte, []byte, error) {
+	var hdr [2]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return 0, nil, err
+	}
+	opcode := hdr[0] & 0x0f
+	masked := hdr[1]&0x80 != 0
+	length := int64(hdr[1] & 0x7f)
+	switch length {
+	case 126:
+		var ext [2]byte
+		if _, err := io.ReadFull(r, ext[:]); err != nil {
+			return 0, nil, err
+		}
+		length = int64(binary.BigEndian.Uint16(ext[:]))
+	case 127:
+		var ext [8]byte
+		if _, err := io.ReadFull(r, ext[:]); err != nil {
+			return 0, nil, err
+		}
+		length = int64(binary.BigEndian.Uint64(ext[:]))
+	}
+	if length < 0 || length > 1<<20 {
+		return 0, nil, fmt.Errorf("WebSocket 帧长度异常: %d", length)
+	}
+	var mask [4]byte
+	if masked {
+		if _, err := io.ReadFull(r, mask[:]); err != nil {
+			return 0, nil, err
+		}
+	}
+	payload := make([]byte, length)
+	if _, err := io.ReadFull(r, payload); err != nil {
+		return 0, nil, err
+	}
+	if masked {
+		for j := range payload {
+			payload[j] ^= mask[j%4]
+		}
+	}
+	return opcode, payload, nil
 }
 
 func resolveEnvSubscribeProxy(target *url.URL) (string, error) {

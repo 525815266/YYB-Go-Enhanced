@@ -740,6 +740,10 @@
     .lifecycle-track span { display:block; height:100%; border-radius:inherit; background:var(--lifecycle-color,#29934a); transition:width 180ms ease,background-color 180ms ease; }
     .lifecycle-value { min-width:72px; text-align:right; color:var(--faint); white-space:nowrap; font-variant-numeric:tabular-nums; }
     .lifecycle-note { color:var(--muted); font-size:11px; }
+    .account-lifecycle.lifecycle-compact { gap:3px; padding-top:5px; }
+    .account-lifecycle.lifecycle-compact .lifecycle-row { font-size:11.5px; line-height:1.2; }
+    .account-lifecycle.lifecycle-compact .lifecycle-track { height:3.5px; }
+    .account-lifecycle.lifecycle-compact .lifecycle-note { font-size:10.5px; line-height:1.15; }
     .lifecycle-inactive { color:var(--muted); font-size:12px; min-height:72px; padding-right:88px; align-content:center; }
 
     .result-panel { display: flex; flex-direction: column; }
@@ -951,6 +955,7 @@
       .account-status-toggle { min-height:44px; margin-block:-8px; }
       .account-row-actions { display:none; }
       .account-lifecycle { grid-column:1 / -1; gap:6px; }
+      .account-lifecycle.lifecycle-compact { gap:2.5px; padding-top:4px; }
       .account-lifecycle.lifecycle-inactive { min-height:66px; }
       .account-select { font-size:15px; }
       .account-confirm-actions .btn { min-height:44px; }
@@ -1516,6 +1521,84 @@
       return `hsl(${Math.round(hue)} 78% 42%)`;
     }
 
+    function heartbeatDuration(seconds) {
+      if (!Number.isFinite(seconds)) return "待建连";
+      if (seconds <= 0) return "续心中";
+      if (seconds < 60) return `${Math.ceil(seconds)}秒`;
+      const mins = Math.floor(seconds / 60);
+      const secs = Math.floor(seconds % 60);
+      return secs > 0 ? `${mins}分${secs}秒` : `${mins}分钟`;
+    }
+
+    function heartbeatRowMarkup(account, now) {
+      const hb = account.heartbeat;
+      if (!hb) return "";
+      const interval = Math.max(10, Number(hb.interval_seconds || 300));
+      if (!hb.connected) {
+        const hasHistory = Number(hb.last_ping_at || 0) > 0;
+        const label = hasHistory ? "重连中" : "待建连";
+        const tip = `设备心跳保活周期 ${interval} 秒（当前未建立连接，将在使用或保活时自动恢复）`;
+        return `<span class="lifecycle-row warn lifecycle-hb-row" title="${tip}"><span class="lifecycle-label">心跳周期</span><span class="lifecycle-track"><span style="--lifecycle-color:${lifecycleColor(hasHistory ? 0.2 : 0.45)};width:${hasHistory ? 25 : 0}%"></span></span><span class="lifecycle-value">${label}</span></span>`;
+      }
+      const nextPing = Number(hb.next_ping_at || 0);
+      const remaining = nextPing ? Math.max(0, nextPing - now) : interval;
+      const ratio = interval > 0 ? Math.min(1, remaining / interval) : 1;
+      const cls = remaining <= 10 ? "warn" : "";
+      const tip = `设备订阅长连接在线 · 周期 ${interval} 秒${hb.last_ping_at ? ` · 上次心跳 ${formatChecked(hb.last_ping_at)}` : ""}`;
+      return `<span class="lifecycle-row ${cls} lifecycle-hb-row" data-hb-next="${nextPing}" data-hb-interval="${interval}" title="${tip}"><span class="lifecycle-label">心跳周期</span><span class="lifecycle-track"><span style="--lifecycle-color:${lifecycleColor(ratio)};width:${(ratio * 100).toFixed(1)}%"></span></span><span class="lifecycle-value">${heartbeatDuration(remaining)}</span></span>`;
+    }
+
+    let lastHeartbeatEdgeSyncAt = 0;
+    function tickHeartbeatBars() {
+      const rows = document.querySelectorAll(".lifecycle-hb-row[data-hb-next]");
+      if (!rows.length) return;
+      const nowMs = Date.now();
+      const now = Math.floor(nowMs / 1000);
+      let needSync = false;
+      for (const row of rows) {
+        const nextPing = Number(row.dataset.hbNext || 0);
+        const interval = Math.max(10, Number(row.dataset.hbInterval || 300));
+        if (!nextPing) continue;
+        const remaining = Math.max(0, nextPing - now);
+        if (remaining === 0) needSync = true;
+        const ratio = Math.min(1, remaining / interval);
+        row.classList.toggle("warn", remaining <= 10);
+        const bar = row.querySelector(".lifecycle-track span");
+        if (bar) {
+          bar.style.width = `${(ratio * 100).toFixed(1)}%`;
+          bar.style.setProperty("--lifecycle-color", lifecycleColor(ratio));
+        }
+        const valueEl = row.querySelector(".lifecycle-value");
+        if (valueEl) valueEl.textContent = heartbeatDuration(remaining);
+      }
+      if (needSync && nowMs - lastHeartbeatEdgeSyncAt >= 3000) {
+        lastHeartbeatEdgeSyncAt = nowMs;
+        refreshHeartbeatBars();
+      }
+    }
+
+    let heartbeatRefreshPending = false;
+    async function refreshHeartbeatBars() {
+      if (document.hidden || heartbeatRefreshPending || !document.querySelector("[data-hb-account]")) return;
+      heartbeatRefreshPending = true;
+      try {
+        const accounts = await api("GET", "/accounts?include_members=1");
+        if (!Array.isArray(accounts)) return;
+        const byID = new Map(accounts.map(account => [String(account.id), account]));
+        for (const account of state.accounts) account.heartbeat = byID.get(String(account.id))?.heartbeat;
+        const now = Math.floor(Date.now() / 1000);
+        for (const slot of document.querySelectorAll("[data-hb-account]")) {
+          const account = byID.get(slot.dataset.hbAccount);
+          slot.innerHTML = account ? heartbeatRowMarkup(account, now) : "";
+          slot.parentElement.classList.toggle("lifecycle-compact", !!account?.heartbeat);
+        }
+      } catch {
+        // Keep the last received heartbeat status until the next refresh.
+      } finally {
+        heartbeatRefreshPending = false;
+      }
+    }
+
     function lifecycleMarkup(account) {
       if (account.status === "expired") return '<span class="account-lifecycle lifecycle-inactive">保活已停止 · 重新扫码后恢复</span>';
       if (account.status === "session_only") return '<span class="account-lifecycle lifecycle-inactive">授权已失效 · 仅尝试原会话，请重新扫码</span>';
@@ -1539,8 +1622,10 @@
       const autoRatio = expiresAt ? Math.min(100, Math.max(0, autoRemaining / expiresIn * 100)) : 0;
       const scanClass = !observed || scanRemaining <= 0 ? "expired" : scanRemaining < 5 * 86400 ? "warn" : "scan";
       const autoClass = !expiresAt || autoRemaining <= 0 ? "expired" : autoRemaining < 15 * 60 ? "warn" : "";
-      return `<span class="account-lifecycle" aria-label="账号有效期">
+      const hbRow = heartbeatRowMarkup(account, now);
+      return `<span class="account-lifecycle${hbRow ? " lifecycle-compact" : ""}" aria-label="账号有效期">
         <span class="lifecycle-row ${autoClass}"><span class="lifecycle-label">${account.scan_product === 'gameassist' ? '刷新计划' : '保活凭据'}</span><span class="lifecycle-track"><span style="--lifecycle-color:${lifecycleColor(autoRatio / 100)};width:${autoRatio.toFixed(1)}%"></span></span><span class="lifecycle-value">${expiresAt ? lifecycleDuration(autoRemaining) : "未记录"}</span></span>
+        ${account.scan_product === "appstore" || account.scan_product === "gameassist" ? `<span data-hb-account="${Number(account.id)}" style="display:contents">${hbRow}</span>` : ""}
         <span class="lifecycle-row ${scanClass}" title="扫码后30天的重新授权提醒，不保证服务端在此期间持续可用"><span class="lifecycle-label">重扫提醒</span><span class="lifecycle-track"><span style="--lifecycle-color:${lifecycleColor(scanRatio / 100)};width:${scanRatio.toFixed(1)}%"></span></span><span class="lifecycle-value">${observed ? lifecycleDuration(scanRemaining) : "未记录"}</span></span>
         <span class="lifecycle-note">${observed ? `扫码 ${formatChecked(observed)}` : "扫码时间未记录"}${account.credential_expires_at ? ` · 到期 ${formatChecked(account.credential_expires_at)}` : ""}</span>
       </span>`;
@@ -2396,7 +2481,8 @@
       button.disabled = true;
       button.textContent = "删除中";
       try {
-        const result = await api("DELETE", `/accounts?ref=${encodeURIComponent(account.id)}`);
+        const result = await api("DELETE", `/accounts?account_id=${encodeURIComponent(account.id)}`);
+        if (result?.deleted !== account.id) throw new Error("服务端未确认删除所选账号");
         state.selectedOpenID = "";
         await loadAccounts();
         const cleanup = result.qinglong_cleanup === "skipped"
@@ -2632,6 +2718,8 @@
     });
     loadQingLongConfig();
     setInterval(loadHealth, 15000);
+    setInterval(refreshHeartbeatBars, 15000);
+    setInterval(tickHeartbeatBars, 1000);
   </script>
   <script src="/static/js/platform.js?v=20261103-skin"></script>
 </body>

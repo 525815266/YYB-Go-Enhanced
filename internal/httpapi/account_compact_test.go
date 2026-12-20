@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -133,5 +134,59 @@ func TestDeleteAccountRestoresOwnerWhenAccountDatabaseFails(t *testing.T) {
 	}
 	if owner, err := app.auth.AccountOwner(ctx, 1); err != nil || owner != u.ID {
 		t.Fatal("failed deletion lost owner", owner, err)
+	}
+}
+
+func TestDeleteFleetMemberUsesExplicitAccountID(t *testing.T) {
+	app, err := NewApp(Config{ResourceRoot: t.TempDir(), AuthDriver: "sqlite"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	ctx := context.Background()
+	user, err := app.auth.CreateUser(ctx, "owner", "Owner", "test-password", "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(openID string) int64 {
+		account, err := app.db.UpsertAccount(ctx, openID, "test-buffer", nil, nil, nil, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return account.ID
+	}
+	primary, member, unrelated := add("primary"), add("member"), add("unrelated")
+	for _, id := range []int64{primary, member} {
+		if err := app.db.SetAccountFleet(ctx, id, primary); err != nil {
+			t.Fatal(err)
+		}
+		if err := app.auth.ClaimAccount(ctx, id, user.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := app.db.SetAccountUIN(ctx, unrelated, member); err != nil {
+		t.Fatal(err)
+	}
+	deleteByID := func(id int64) int {
+		request := httptest.NewRequest("DELETE", fmt.Sprintf("/accounts?account_id=%d", id), nil)
+		request = request.WithContext(context.WithValue(ctx, authUserKey, user))
+		response := httptest.NewRecorder()
+		app.handleAccountsRoot(response, request)
+		return response.Code
+	}
+	if status := deleteByID(unrelated); status != 404 {
+		t.Fatalf("unowned account: got HTTP %d, want 404", status)
+	}
+	if status := deleteByID(member); status != 200 {
+		t.Fatalf("fleet member: got HTTP %d, want 200", status)
+	}
+	if _, err := app.db.GetAccount(ctx, member); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("fleet member was not removed: %v", err)
+	}
+	if account, err := app.db.GetAccount(ctx, primary); err != nil || account.FleetPrimaryID != nil {
+		t.Fatalf("remaining standalone account was not repaired: %v", err)
+	}
+	if _, err := app.db.GetAccount(ctx, unrelated); err != nil {
+		t.Fatal("unrelated account removed", err)
 	}
 }

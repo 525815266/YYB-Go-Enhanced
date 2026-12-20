@@ -78,3 +78,57 @@ func TestHistoricalWipedChannelUsesNamespacedIdentity(t *testing.T) {
 		t.Fatal("guessed a provider for an ambiguous record")
 	}
 }
+
+func TestCredentialWipePreservesNonSecretDeviceIdentity(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(filepath.Join(t.TempDir(), "accounts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	const (
+		guid  = "0123456789abcdef0123456789abcdef"
+		qimei = "11223344556677889900aabb3000ccddeeff"
+	)
+	for _, tc := range []struct {
+		name     string
+		provider string
+	}{
+		{name: "appstore", provider: ""},
+		{name: "gameassist", provider: "gameassist"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status := "alive"
+			creds := map[string]any{
+				"accesstoken":    "secret-access",
+				"refreshtoken":   "secret-refresh",
+				"device_guid":    guid,
+				"device_qimei36": qimei,
+			}
+			if tc.provider != "" {
+				creds["provider"] = tc.provider
+			}
+			acc, err := db.UpsertAccount(ctx, "dev-wipe-"+tc.name, "ticket", nil, nil, nil, nil, creds, &status)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if applied, err := db.ApplyCredentialRefresh(ctx, acc, "ticket", nil, "expired"); err != nil || !applied {
+				t.Fatalf("ApplyCredentialRefresh() = (%v, %v)", applied, err)
+			}
+			saved, err := db.GetAccount(ctx, acc.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if saved.LoginBuffer != "" || saved.Credentials["accesstoken"] != nil || saved.Credentials["refreshtoken"] != nil {
+				t.Fatalf("secrets were not cleared: %+v", saved.Credentials)
+			}
+			if saved.Credentials["device_guid"] != guid || saved.Credentials["device_qimei36"] != qimei {
+				t.Fatalf("device identity lost on expiry: %+v", saved.Credentials)
+			}
+			if tc.provider != "" && saved.Credentials["provider"] != tc.provider {
+				t.Fatalf("provider marker lost on expiry: %+v", saved.Credentials)
+			}
+		})
+	}
+}

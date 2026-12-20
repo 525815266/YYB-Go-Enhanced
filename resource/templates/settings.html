@@ -14,7 +14,7 @@
   <main class="page">
     <div class="page-title"><div><h1>个人设置</h1><p>维护个人资料、登录密码和设备会话。</p></div></div>
     <div class="grid">
-	  <section class="card"><h2>扫码渠道</h2><p class="description">个人设置优先。更新账号时也可切换，确认后替换原 ID 的授权。</p><form id="scanForm"><div class="field" id="personalScanField"><label for="personalScan">个人默认</label><select class="input" id="personalScan"><option value="">跟随系统</option><option value="appstore">YYB</option><option value="pcmgr">PCMgr</option><option value="gameassist">GameAssist</option></select></div><div id="globalScanField" hidden><div class="field"><label for="globalScan">系统默认</label><select class="input" id="globalScan"><option value="appstore">YYB</option><option value="pcmgr">PCMgr</option><option value="gameassist">GameAssist</option></select></div></div><div class="notice" id="scanNotice" hidden></div><button class="btn primary" type="submit" id="saveScan">保存扫码设置</button></form></section>
+	  <section class="card"><h2>扫码渠道</h2><p class="description">个人设置优先。更新账号时也可切换，确认后替换原 ID 的授权。</p><form id="scanForm"><div class="field" id="personalScanField"><label for="personalScan">个人默认</label><select class="input" id="personalScan"><option value="">跟随系统</option><option value="appstore">YYB · 应用宝</option><option value="pcmgr">PCMgr · 腾讯电脑管家</option><option value="gameassist">GameAssist · 腾讯手游助手</option><option value="ldplayer">LDPlayer · 雷电模拟器（实验）</option><option value="qbbrowser">QQ浏览器 · QQ浏览器独立扫码</option></select></div><div id="globalScanField" hidden><div class="field"><label for="globalScan">系统默认</label><select class="input" id="globalScan"><option value="appstore">YYB · 应用宝</option><option value="pcmgr">PCMgr · 腾讯电脑管家</option><option value="gameassist">GameAssist · 腾讯手游助手</option><option value="ldplayer">LDPlayer · 雷电模拟器（实验）</option><option value="qbbrowser">QQ浏览器 · QQ浏览器独立扫码</option></select></div></div><div class="notice" id="scanNotice" hidden></div><button class="btn primary" type="submit" id="saveScan">保存扫码设置</button></form></section>
       <section class="card" id="circuitCard" hidden>
         <h2>协议熔断总控</h2>
         <p class="description" id="circuitHelp">连续被拒绝或返回空 code 时，暂缓重复请求。总控关闭后所有账号均不熔断；开启时按各账号的设置执行。账号开关在首页「调用配置」中。</p>
@@ -32,8 +32,11 @@
         <div class="field"><label for="rtBudget">登录预算（次，0 关闭重建）</label><input class="input" id="rtBudget" type="number" min="0" max="1000" step="1"></div>
         <div class="field"><label for="rtWindow">登录窗口（分钟）</label><input class="input" id="rtWindow" type="number" min="1" step="1"></div>
         <div class="field"><label for="rtFresh">新鲜会话保护窗口（分钟，0 关闭）</label><input class="input" id="rtFresh" type="number" min="0" step="1"></div>
+        <div class="field"><label for="rtPingInterval">订阅心跳周期（秒，10-300）</label><input class="input" id="rtPingInterval" type="number" min="10" max="300" step="1"></div>
+        <div class="field"><label for="rtPingTimeout">心跳响应超时（秒，3-120）</label><input class="input" id="rtPingTimeout" type="number" min="3" max="120" step="1"></div>
         <div class="field"><label for="rtDenyThreshold">临时限制阈值（15 分钟内几个不同主账号组空码）</label><input class="input" id="rtDenyThreshold" type="number" min="1" max="50" step="1"></div>
         <div class="field"><label><input type="checkbox" id="rtDenyEnabled"> 启用空码临时限制（15 分钟后可复核）</label></div>
+        <p class="description wide" id="rtSubStatus" style="margin:0"></p>
         <div class="notice" id="runtimeNotice" hidden></div>
         <div class="wide" style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" type="submit" id="saveRuntime">保存运行参数</button><button class="btn secondary" type="button" id="resetRuntime">恢复 env 默认</button></div>
       </form></section>
@@ -57,7 +60,7 @@
     function notice(id, text, ok = true) { const element = $(id); element.hidden = false; element.className = `notice ${ok ? "ok" : ""}`; element.textContent = text; }
     function escapeHTML(value) { const element = document.createElement("span"); element.textContent = value ?? ""; return element.innerHTML; }
 	let scanSettings;
-	function fillScanOptions(){for(const [id,leading] of [['personalScan',[['','跟随系统']]],['globalScan',[]]]){const select=$(id),current=select.value;select.replaceChildren(...leading.concat(scanChannels().map(channel=>[channel.id,channel.name])).map(([value,label])=>{const option=document.createElement('option');option.value=value;option.textContent=label;return option;}));if([...select.options].some(option=>option.value===current))select.value=current;}}
+	function fillScanOptions(){for(const [id,leading] of [['personalScan',[['','跟随系统']]],['globalScan',[]]]){const select=$(id),current=select.value;select.replaceChildren(...leading.concat(scanChannels().map(channel=>[channel.id,channel.description?`${channel.name} · ${channel.description}`:channel.name])).map(([value,label])=>{const option=document.createElement('option');option.value=value;option.textContent=label;return option;}));if([...select.options].some(option=>option.value===current))select.value=current;}}
 	async function loadScanSettings(){ scanSettings=await api('/api/scan-settings');$('personalScan').value=scanSettings.personal;$('globalScan').value=scanSettings.global;$('personalScanField').hidden=!scanSettings.has_personal_account;$('globalScanField').hidden=!scanSettings.can_manage_global; if(scanSettings.can_manage_global) loadCircuit(); }
 	async function loadCircuit(){ $('circuitCard').hidden=false; try{const data=await api('/api/circuit-settings');$('globalCircuitEnabled').checked=data.global_enabled;$('globalCircuitEnabled').disabled=false;$('saveCircuit').disabled=false;}catch(error){notice('circuitNotice',error.message,false);} }
 	$('circuitForm').onsubmit=async event=>{event.preventDefault();$('saveCircuit').disabled=true;$('globalCircuitEnabled').disabled=true;try{const data=await api('/api/circuit-settings',{method:'PUT',body:JSON.stringify({enabled:$('globalCircuitEnabled').checked})});$('globalCircuitEnabled').checked=data.global_enabled;try{localStorage.setItem('yyb-circuit-settings-changed',String(Date.now()));}catch{}notice('circuitNotice',data.global_enabled?'熔断总控已开启，各账号按自己的设置执行':'熔断总控已关闭，所有账号不再熔断');}catch(error){notice('circuitNotice',error.message,false);}finally{$('saveCircuit').disabled=false;$('globalCircuitEnabled').disabled=false;}};
@@ -79,6 +82,11 @@
       $('rtBudget').value = e.login_budget;
       $('rtWindow').value = Math.max(1, Math.round(e.login_window_ms / 60000));
       $('rtFresh').value = Math.round(e.fresh_session_window_ms / 60000);
+      $('rtPingInterval').value = e.appstore_ping_interval_s || 300;
+      $('rtPingTimeout').value = e.appstore_ping_timeout_s || 15;
+      if (data.subscription) {
+        $('rtSubStatus').textContent = `当前设备订阅守护：在线 ${data.subscription.connected} / 活跃 ${data.subscription.active} 条（应用宝与手游助手通道）`;
+      }
       $('rtDenyThreshold').value = data.dynamic_deny.threshold;
       $('rtDenyEnabled').checked = data.dynamic_deny.enabled;
       $('runtimeCard').hidden = false;
@@ -94,6 +102,8 @@
           login_budget: Number($('rtBudget').value),
           login_window_ms: Math.max(1, Number($('rtWindow').value)) * 60000,
           fresh_session_window_ms: Number($('rtFresh').value) * 60000,
+          appstore_ping_interval_s: Number($('rtPingInterval').value),
+          appstore_ping_timeout_s: Number($('rtPingTimeout').value),
           dynamic_deny_threshold: Number($('rtDenyThreshold').value),
           dynamic_deny_enabled: $('rtDenyEnabled').checked,
         };

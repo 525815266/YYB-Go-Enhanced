@@ -17,6 +17,7 @@ import (
 
 	"yyb_go/internal/httpapi"
 	"yyb_go/internal/protocol"
+	"yyb_go/internal/qr"
 )
 
 func main() {
@@ -167,8 +168,9 @@ func main() {
 
 		// Website-application AppIDs never get a code and cost the account its
 		// authorization, so code requests refuse the known ones by default.
-		CodeDenyAppIDs:  envList("YYB_CODE_DENY_APPIDS"),
-		CodeAllowAppIDs: envList("YYB_CODE_ALLOW_APPIDS"),
+		CodeDenyAppIDs:   envList("YYB_CODE_DENY_APPIDS"),
+		CodeAllowAppIDs:  envList("YYB_CODE_ALLOW_APPIDS"),
+		CORSAllowOrigins: envList("YYB_CORS_ALLOW_ORIGINS"),
 
 		// An AppID whose code request reaches the upstream and comes back
 		// without a code is learned as dangerous and denied for every account;
@@ -192,11 +194,20 @@ func main() {
 	} else if len(dnsServers) > 0 {
 		log.Printf("using configured DNS servers: %s", strings.Join(dnsServers, ", "))
 	}
+	appPingInterval, appPingTimeout := qr.ConfigureAppstoreSubscription(
+		envDuration("YYB_APPSTORE_PING_INTERVAL", qr.DefaultAppstorePingInterval),
+		envDuration("YYB_APPSTORE_PING_TIMEOUT", qr.DefaultAppstorePingTimeout),
+	)
 	app, err := httpapi.NewApp(cfg)
 	if err != nil {
 		log.Fatalf("init app: %v", err)
 	}
 	defer app.Close()
+	app.StartDeviceSubscriptions()
+	_, _, effectiveInterval, effectiveTimeout := qr.SubscriptionSummary()
+	_ = appPingInterval
+	_ = appPingTimeout
+	log.Printf("device subscription heartbeat: interval=%s pong_timeout=%s", effectiveInterval, effectiveTimeout)
 
 	addr := fmt.Sprintf("%s:%d", *host, *port)
 	srv := &http.Server{
