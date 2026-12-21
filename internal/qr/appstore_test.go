@@ -330,3 +330,87 @@ func TestQuickAppstoreLoginSendsRequiredCallbackHeaders(t *testing.T) {
 		t.Fatalf("expected registration only for unbound quick login, got %d", len(registered()))
 	}
 }
+
+func TestAppstoreCallback403DistinguishesBusinessCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		body             string
+		wantCode         int
+		wantSubstr       string
+		forbidSubstr     string
+		wantDeviceReject bool
+	}{
+		{
+			name:             "login risk -105",
+			body:             `{"code":-105,"msg":"您的账号存在登录风险，暂时无法登录PC应用宝。","user_info":null,"ext_info":null}`,
+			wantCode:         AppstoreCodeLoginRisk,
+			wantSubstr:       "登录风险",
+			forbidSubstr:     "设备标识无效或未登记",
+			wantDeviceReject: false,
+		},
+		{
+			name:             "device no auth -107",
+			body:             `{"code":-107,"msg":"RC_NO_AUTH_ERR","user_info":null,"ext_info":null}`,
+			wantCode:         AppstoreCodeNoAuth,
+			wantSubstr:       "设备标识无效或未登记",
+			wantDeviceReject: true,
+		},
+		{
+			name:             "string code -107",
+			body:             `{"code":"-107","msg":"RC_NO_AUTH_ERR"}`,
+			wantCode:         AppstoreCodeNoAuth,
+			wantSubstr:       "code=-107",
+			wantDeviceReject: true,
+		},
+		{
+			name:             "params invalid -109",
+			body:             `{"code":-109,"msg":"RC_PARAMS_INVALID"}`,
+			wantCode:         AppstoreCodeParamsInvalid,
+			wantSubstr:       "回调参数被拒绝",
+			forbidSubstr:     "设备标识无效或未登记",
+			wantDeviceReject: false,
+		},
+		{
+			name:             "unknown code never leaks raw msg",
+			body:             `{"code":-999,"msg":"private-secret-leak"}`,
+			wantCode:         -999,
+			wantSubstr:       "code=-999",
+			forbidSubstr:     "private-",
+			wantDeviceReject: false,
+		},
+		{
+			name:             "empty body falls back to device rejection",
+			body:             "",
+			wantCode:         0,
+			wantSubstr:       "设备标识无效或未登记",
+			wantDeviceReject: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, s := appstoreFixture(t, func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					Request:    r,
+					StatusCode: http.StatusForbidden,
+					Body:       io.NopCloser(strings.NewReader(tc.body)),
+				}, nil
+			})
+			_, err := c.GetLoginBuffer(context.Background(), s)
+			var cbErr *AppstoreCallbackError
+			if !errors.As(err, &cbErr) {
+				t.Fatalf("err = %v, want *AppstoreCallbackError", err)
+			}
+			if cbErr.Status != http.StatusForbidden || cbErr.Code != tc.wantCode {
+				t.Fatalf("cbErr = %+v, want Status=403 Code=%d", cbErr, tc.wantCode)
+			}
+			if cbErr.IsDeviceRejection() != tc.wantDeviceReject {
+				t.Fatalf("IsDeviceRejection() = %v, want %v", cbErr.IsDeviceRejection(), tc.wantDeviceReject)
+			}
+			if !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("err.Error() = %q, want substring %q", err.Error(), tc.wantSubstr)
+			}
+			if tc.forbidSubstr != "" && strings.Contains(err.Error(), tc.forbidSubstr) {
+				t.Fatalf("err.Error() = %q, must not contain %q", err.Error(), tc.forbidSubstr)
+			}
+		})
+	}
+}

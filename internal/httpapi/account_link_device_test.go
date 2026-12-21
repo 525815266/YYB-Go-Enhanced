@@ -145,6 +145,29 @@ func TestHandleLinkCallbackFailureRetiresSubscriptionAndRecords403(t *testing.T)
 		t.Fatal("add link HTTP 403 should not record rejected guid on base account")
 	}
 
+	// Update link HTTP 403 account login risk (-105) retires the failed QR session
+	// without marking the account's existing device guid as rejected.
+	riskErr := &qr.AppstoreCallbackError{
+		Status: http.StatusForbidden,
+		Code:   qr.AppstoreCodeLoginRisk,
+		Reason: "该微信账号存在登录风险，暂时无法登录 PC 应用宝，账号未保存",
+	}
+	app.handleLinkCallbackFailure(updateLink, login, riskErr)
+	login.mu.Lock()
+	rejected = login.callbackRejected
+	login.mu.Unlock()
+	if !rejected {
+		t.Fatal("HTTP 403 -105 callback error did not mark session callbackRejected")
+	}
+	if app.isAccountDeviceRejected(accountID, guid) {
+		t.Fatal("HTTP 403 -105 account login risk should not record rejected guid for account")
+	}
+
+	// Reset callbackRejected to test device-rejection (-107 / bare 403) recording.
+	login.mu.Lock()
+	login.callbackRejected = false
+	login.mu.Unlock()
+
 	// Update link HTTP 403 AppstoreCallbackError keeps session cached for HTTP 422 replies,
 	// marks callbackRejected (excluding it from keepKeys and releasing subscription),
 	// and records the rejected guid for the account.

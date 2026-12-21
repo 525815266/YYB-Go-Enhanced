@@ -133,7 +133,7 @@ func (a *App) handleLinkCallbackFailure(link *store.AccountLink, login *qrLoginS
 	}
 	rejectedGUID := ""
 	var cb *qr.AppstoreCallbackError
-	if errors.As(err, &cb) && cb.Status == http.StatusForbidden && login != nil && login.Session != nil {
+	if errors.As(err, &cb) && cb.IsDeviceRejection() && login != nil && login.Session != nil {
 		rejectedGUID = strings.TrimSpace(login.Session.ClientGUID)
 	}
 	a.retireCallbackFailedQRSession(login)
