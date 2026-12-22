@@ -60,6 +60,68 @@ func TestH5CodeBusinessRejectionLeavesAccountAlone(t *testing.T) {
 	}
 }
 
+func TestH5SuccessDoesNotClearMiniProgramSessionStrikes(t *testing.T) {
+	app := newKeepAliveTestApp(t)
+	defer app.Close()
+	acc := insertKeepAliveTestAccount(t, app, "h5-circuit-isolation", time.Now().Add(time.Hour))
+
+	for i := 0; i < app.circuit.cfg.SessionDistinctTargets-1; i++ {
+		app.circuit.record(acc.ID, fmt.Sprintf("wx-mini-%d", i), eventlog.OpGetCode, circuitAppReject)
+	}
+	ctx := withWXOperation(httptest.NewRequest(http.MethodPost, "/wx/h5code", nil), eventlog.OpH5Code).Context()
+	_, err := app.invokeWXApp(ctx, acc, "wx1234567890abcdef", nil,
+		func(context.Context, *store.WechatAccount, string, map[string]any, string, bool) (map[string]any, error) {
+			return map[string]any{"code": "synthetic-h5-code"}, nil
+		})
+	if err != nil {
+		t.Fatalf("H5 call failed: %v", err)
+	}
+	if got := app.circuit.record(acc.ID, "wx-last-mini", eventlog.OpGetCode, circuitAppReject); got != "session" {
+		t.Fatalf("mini-program session breaker opened %q, want session; H5 success erased earlier strikes", got)
+	}
+}
+
+func TestNativeH5SessionFailureDoesNotWriteAccountState(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, provider string
+		failure                error
+	}{
+		{"retained session", store.StatusSessionOnly, "pcmgr", protocol.ErrCachedSessionUnavailable},
+		{"LDPlayer ticket", "alive", "ldplayer", &protocol.ManualAuthRejectedError{Code: -10}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newKeepAliveTestApp(t)
+			defer app.Close()
+			ctx := withWXOperation(httptest.NewRequest(http.MethodPost, "/wx/h5code", nil), eventlog.OpH5Code).Context()
+			acc, err := app.db.UpsertAccount(ctx, "synthetic-native-h5", "saved-buffer", nil, nil, nil, nil,
+				map[string]any{"provider": tc.provider}, &tc.status)
+			if err != nil {
+				t.Fatal(err)
+			}
+			app.fetchLoginBuffer = func(context.Context, protocol.LoginBufferCredentials) (string, error) {
+				t.Fatal("H5 session failure must not request a new ticket for a native-only account")
+				return "", nil
+			}
+			calls := 0
+			_, err = app.invokeWXApp(ctx, acc, "wx1234567890abcdef", nil,
+				func(context.Context, *store.WechatAccount, string, map[string]any, string, bool) (map[string]any, error) {
+					calls++
+					return nil, tc.failure
+				})
+			if calls != 1 || err != tc.failure {
+				t.Errorf("got calls=%d error=%v, want original error with no retries", calls, err)
+			}
+			saved, err := app.db.GetAccount(ctx, acc.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if accountStatus(saved) != tc.status || saved.LoginBuffer != acc.LoginBuffer || !saved.SameAuthorization(acc) {
+				t.Fatalf("an H5 failure modified the native account; status=%s, want %s", accountStatus(saved), tc.status)
+			}
+		})
+	}
+}
+
 func TestH5CodeRouteRefusesWebsiteAppID(t *testing.T) {
 	app := newKeepAliveTestApp(t)
 	defer app.Close()

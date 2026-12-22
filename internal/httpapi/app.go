@@ -1969,6 +1969,11 @@ func (a *App) invokeWXApp(ctx context.Context, acc *store.WechatAccount, appID s
 	if errors.Is(callErr, store.ErrAccountAuthorizationChanged) || errors.Is(callErr, store.ErrSessionChanged) || snapshotErr == nil && !current.SameAuthorization(acc) {
 		return nil, store.ErrAccountAuthorizationChanged
 	}
+	if op == eventlog.OpH5Code && protocol.IsNativeOnlyAccount(acc) {
+		// An H5 failure is not an account health check. Leave the native
+		// authorization to keepalive instead of expiring it or asking for a ticket.
+		return nil, callErr
+	}
 	if acc.SessionOnly() {
 		var aaRejected *protocol.AutoAuthRejectedError
 		nativeExpired := errors.Is(callErr, protocol.ErrCachedSessionUnavailable) ||
@@ -2131,7 +2136,7 @@ func (a *App) invokeWXApp(ctx context.Context, acc *store.WechatAccount, appID s
 // recordCircuitOutcome classifies one protocol result for the breaker. Only an
 // application -14 or an empty code count toward holding a target or session
 // off; network, ManualAuth and OAuth failures are handled elsewhere and never
-// trip it. A success clears the account's breaker state.
+// trip it. H5 success resets only the H5 target.
 func (a *App) recordCircuitOutcome(ctx context.Context, acc *store.WechatAccount, appID, op string, callErr error) {
 	if enabled, err := a.accountCircuitEnabled(ctx, acc.ID); err != nil || !enabled {
 		return
