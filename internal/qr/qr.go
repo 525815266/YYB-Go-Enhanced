@@ -659,7 +659,7 @@ func appstoreCallbackReason(status, code int, redirected bool) string {
 	}
 	switch code {
 	case AppstoreCodeLoginRisk:
-		return "该微信账号存在登录风险，暂时无法登录 PC 应用宝，账号未保存（可换号、换代理或改用其他渠道）"
+		return "上游拒绝登录（账号存在登录风险，暂时无法登录 PC 应用宝），账号未保存，请使用官方客户端确认账号状态"
 	case 0, AppstoreCodeNoAuth:
 		return "回调请求被拒绝（设备标识无效或未登记），账号未保存"
 	case AppstoreCodeParamsInvalid:
@@ -708,13 +708,15 @@ func exchangeAppstore(ctx context.Context, sess *Session) (protocol.LoginBufferC
 	if err != nil {
 		return protocol.LoginBufferCredentials{}, &AppstoreCallbackError{Reason: "网络请求中断，授权结果未知"}
 	}
-	log.Printf("yyb-callback: guid=%s qimei36=%s 回调响应 HTTP %d", shortGUID(guid), shortID(qimei36), resp.StatusCode)
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
 	_ = resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		log.Printf("yyb-callback: guid=%s 失败响应体: %s", shortGUID(guid), strings.TrimSpace(string(body)))
 		redirected := resp.Request != nil && resp.Request.Response != nil
-		code := parseAppstoreCallbackCode(body)
+		code := 0
+		if resp.StatusCode == http.StatusForbidden && !redirected && readErr == nil {
+			code = parseAppstoreCallbackCode(body)
+		}
+		log.Printf("yyb-callback: guid=%s qimei36=%s 回调拒绝 HTTP %d code=%d redirected=%t", shortGUID(guid), shortID(qimei36), resp.StatusCode, code, redirected)
 		reason := appstoreCallbackReason(resp.StatusCode, code, redirected)
 		return protocol.LoginBufferCredentials{}, &AppstoreCallbackError{
 			Status:     resp.StatusCode,
@@ -723,6 +725,7 @@ func exchangeAppstore(ctx context.Context, sess *Session) (protocol.LoginBufferC
 			Redirected: redirected,
 		}
 	}
+	log.Printf("yyb-callback: guid=%s qimei36=%s 回调响应 HTTP %d", shortGUID(guid), shortID(qimei36), resp.StatusCode)
 	creds, err := credentialsFromJar(sess.Jar, cb)
 	if err != nil {
 		return protocol.LoginBufferCredentials{}, &AppstoreCallbackError{Status: resp.StatusCode, Reason: "未收到必要的登录 Cookie"}
