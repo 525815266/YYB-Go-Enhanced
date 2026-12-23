@@ -195,6 +195,7 @@ type AccountPublic struct {
 	CredentialExpiresAt    *int64            `json:"credential_expires_at,omitempty"`
 	CredentialExpiresIn    int64             `json:"credential_expires_in,omitempty"`
 	RescanRecommended      bool              `json:"rescan_recommended"`
+	ProtocolHealth         string            `json:"protocol_health,omitempty"`
 	Heartbeat              *AccountHeartbeat `json:"heartbeat,omitempty"`
 	LastCheckedAt          *int64            `json:"last_checked_at"`
 	CreatedAt              int64             `json:"created_at"`

@@ -35,6 +35,8 @@ var catalog = map[string]definition{
 	"protocol.recovery_deferred": {"protocol", "debug", "取码恢复处于退避期"},
 	"protocol.recovery_skipped":  {"protocol", "debug", "取码恢复已跳过：会话刚验证成功"},
 	"protocol.circuit_open":      {"protocol", "warn", "已熔断，暂停向上游重复请求"},
+	"protocol.notified":          {"protocol", "info", "已推送协议异常提醒"},
+	"protocol.notify_failed":     {"protocol", "warn", "协议异常提醒推送失败"},
 	"protocol.circuit_deferred":  {"protocol", "debug", "请求处于熔断期，未发往上游"},
 	"protocol.paced":             {"protocol", "info", "取码限速：部分请求已排队或被暂缓"},
 	"protocol.burst_limited":     {"protocol", "warn", "取码频率触发保护：同一账号同一小程序短时取码过多"},

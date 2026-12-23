@@ -939,13 +939,19 @@ func (a *App) handleAccountsRoot(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		accounts, ok := accountListForRequest(w, r, accounts)
+		accounts, includeMembers, ok := accountListForRequest(w, r, accounts)
 		if !ok {
 			return
 		}
 		out := make([]store.AccountPublic, 0, len(accounts))
 		for _, acc := range accounts {
-			out = append(out, a.enrichAccountPublic(acc))
+			pub := a.enrichAccountPublic(acc)
+			// The representative's status can come from a different member.
+			// Never attribute the primary's warning to the entire group.
+			if !includeMembers && fleetPrimaryOf(acc) > 0 {
+				pub.ProtocolHealth = ""
+			}
+			out = append(out, pub)
 		}
 		writeJSON(w, http.StatusOK, out)
 	case http.MethodDelete:
@@ -1614,9 +1620,15 @@ func (a *App) resyncAll(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) enrichAccountPublic(acc *store.WechatAccount) store.AccountPublic {
+	if acc == nil {
+		return store.AccountPublic{}
+	}
 	pub := acc.Public()
-	if acc == nil || pub.Status != nil && *pub.Status == "expired" {
+	if pub.Status != nil && *pub.Status == "expired" {
 		return pub
+	}
+	if !acc.SessionOnly() {
+		pub.ProtocolHealth = a.circuit.protocolHealth(acc.ID)
 	}
 	if pub.ScanProduct != "appstore" && pub.ScanProduct != "gameassist" {
 		return pub
@@ -1846,6 +1858,7 @@ func (a *App) storeFromScan(ctx context.Context, loginBuffer string, creds proto
 		}
 		// A new authorization starts with a clean breaker.
 		a.circuit.forget(acc.ID)
+		a.notifier.forget(acc.ID)
 		a.clearFleetMemberPenalty(acc.ID)
 		a.events.Emit("account.scanned", eventlog.ForAccount(acc))
 	}
@@ -1954,7 +1967,15 @@ func (a *App) invokeWXApp(ctx context.Context, acc *store.WechatAccount, appID s
 	if protocol.IsTimeoutError(callErr) && timeoutFailureStage(callErr) == "" {
 		callErr = &protocol.TimeoutStageError{Stage: "request_budget", Err: callErr}
 	}
-	a.recordCircuitOutcome(ctx, acc, appID, op, callErr)
+	// Include a successful final result after local recovery, but never let a
+	// late result from an earlier scan clear the replacement's circuit.
+	defer func() {
+		if errOut == nil && circuitEnabled && a.circuit.tracksResult(acc.ID, appID, op) {
+			if current, err := a.db.GetAccount(ctx, acc.ID); err == nil && current.SameAuthorization(acc) {
+				a.recordCircuitOutcome(ctx, acc, appID, op, nil)
+			}
+		}
+	}()
 	if callErr == nil {
 		// This mini-program request succeeded; forget earlier empty outcomes.
 		if op == eventlog.OpGetCode {
@@ -1968,6 +1989,9 @@ func (a *App) invokeWXApp(ctx context.Context, acc *store.WechatAccount, appID s
 	current, snapshotErr := a.db.GetAccount(ctx, acc.ID)
 	if errors.Is(callErr, store.ErrAccountAuthorizationChanged) || errors.Is(callErr, store.ErrSessionChanged) || snapshotErr == nil && !current.SameAuthorization(acc) {
 		return nil, store.ErrAccountAuthorizationChanged
+	}
+	if snapshotErr == nil && circuitEnabled {
+		a.recordCircuitOutcome(ctx, acc, appID, op, callErr)
 	}
 	if op == eventlog.OpH5Code && protocol.IsNativeOnlyAccount(acc) {
 		// An H5 failure is not an account health check. Leave the native
@@ -2133,10 +2157,27 @@ func (a *App) invokeWXApp(ctx context.Context, acc *store.WechatAccount, appID s
 	return call(ctx, acc, appID, payload, proxyValue, fallbackDirect)
 }
 
-// recordCircuitOutcome classifies one protocol result for the breaker. Only an
-// application -14 or an empty code count toward holding a target or session
-// off; network, ManualAuth and OAuth failures are handled elsewhere and never
-// trip it. H5 success resets only the H5 target.
+// A combined refusal is not a bare -14 for retry/expiry decisions. Count the
+// observed PCMgr sequence only for the mini-program circuit (#222).
+func pcMgrCompositeRefusal(err error) bool {
+	var recovery *protocol.CodeSessionRecoveryError
+	if !errors.As(err, &recovery) {
+		return false
+	}
+	var application, manual, ticket bool
+	for _, d := range credentialDiagnostics(recovery.Cause) {
+		switch {
+		case d.Stage == "shortlink_application" && d.UpstreamCode == -14:
+			application = true
+		case d.Stage == "manual_auth" && d.UpstreamCode == -10:
+			manual = true
+		case d.Stage == "pcmgr_login_buffer" && d.UpstreamCode == 6:
+			ticket = true
+		}
+	}
+	return application && manual && ticket
+}
+
 func (a *App) recordCircuitOutcome(ctx context.Context, acc *store.WechatAccount, appID, op string, callErr error) {
 	if enabled, err := a.accountCircuitEnabled(ctx, acc.ID); err != nil || !enabled {
 		return
@@ -2146,17 +2187,21 @@ func (a *App) recordCircuitOutcome(ctx context.Context, acc *store.WechatAccount
 	switch {
 	case callErr == nil:
 		outcome = circuitOK
-	case protocol.IsApplicationRequestRejection(callErr):
+	case protocol.IsApplicationRequestRejection(callErr),
+		countsTowardSession(op) && acc.ScanProduct() == "pcmgr" && pcMgrCompositeRefusal(callErr):
 		outcome = circuitAppReject
 	case errors.Is(callErr, protocol.ErrLoginCodeUnavailable):
 		outcome = circuitEmptyCode
-	case errors.As(callErr, &loginRejected) && loginRejected.Stage == "jslogin_business" && (loginRejected.Code == -12030 || loginRejected.Code == -13000):
+	case countsTowardSession(op) && errors.As(callErr, &loginRejected) && loginRejected.Stage == "jslogin_business" && (loginRejected.Code == -12030 || loginRejected.Code == -13000):
 		outcome = circuitRiskReject
 	}
 	if scope := a.circuit.record(acc.ID, appID, op, outcome); scope != "" {
 		fields := eventlog.ForAccount(acc).WithTarget(appID, op, "")
 		fields.Rejections = []eventlog.Rejection{{Stage: "circuit_" + scope}}
 		a.events.Emit("protocol.circuit_open", fields)
+		if scope == "session" && !acc.SessionOnly() {
+			a.notifyOffline(acc, protocolWarning, callErr)
+		}
 		log.Printf("protocol: account id=%d %s circuit opened to stop repeating a rejected request", acc.ID, scope)
 	}
 }

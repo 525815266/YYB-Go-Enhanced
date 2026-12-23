@@ -46,8 +46,7 @@ func writeIfCircuitOpen(w http.ResponseWriter, err error) bool {
 //     upstream (the account-level lockout in #112/#121). Business requests for
 //     that account are held off until a longer cooldown passes.
 //
-// A successful H5 authorization only clears its own target. It does not prove
-// that mini-program login works, so it cannot clear the account session layer.
+// Only mini-program login success clears the account session layer.
 
 type circuitOutcome int
 
@@ -176,9 +175,36 @@ func (c *circuitBreaker) check(accountID int64, appID, op string) error {
 	return nil
 }
 
+// Cooldown ending permits the next normal request; it is not proof of recovery.
+func (c *circuitBreaker) protocolHealth(accountID int64) string {
+	if c == nil || !c.cfg.Enabled {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.sessions[accountID]
+	if s == nil || s.openUntil.IsZero() {
+		return ""
+	}
+	if c.now().Before(s.openUntil) {
+		return "degraded"
+	}
+	return "unverified"
+}
+
+// A healthy account normally has nothing to clear. Avoid an extra database
+// snapshot and policy read on the common successful path.
+func (c *circuitBreaker) tracksResult(accountID int64, appID, op string) bool {
+	if c == nil || !c.cfg.Enabled {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.targets[targetKey{accountID, appID, op}] != nil || countsTowardSession(op) && c.sessions[accountID] != nil
+}
+
 // record folds one call outcome into both layers and reports whether it opened
-// a breaker (for logging). A success clears this target and, except for H5,
-// the account's session. Unrelated failures (circuitOther) are ignored.
+// a breaker (for logging). Unrelated failures (circuitOther) are ignored.
 func (c *circuitBreaker) record(accountID int64, appID, op string, outcome circuitOutcome) (openedScope string) {
 	if c == nil || !c.cfg.Enabled {
 		return ""
@@ -190,7 +216,7 @@ func (c *circuitBreaker) record(accountID int64, appID, op string, outcome circu
 
 	if outcome == circuitOK {
 		delete(c.targets, key)
-		if op != eventlog.OpH5Code {
+		if countsTowardSession(op) {
 			delete(c.sessions, accountID)
 		}
 		return ""

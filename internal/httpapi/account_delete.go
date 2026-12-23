@@ -63,5 +63,7 @@ func (a *App) deleteAccountWithOwner(ctx context.Context, id int64) error {
 		}
 		return err
 	}
+	a.circuit.forget(id)
+	a.notifier.forget(id)
 	return nil
 }

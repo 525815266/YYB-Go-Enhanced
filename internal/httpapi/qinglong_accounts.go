@@ -102,7 +102,7 @@ func (a *App) handleAccountRemark(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	result := map[string]any{"account": acc.Public(), "jobs_updated": false}
+	result := map[string]any{"account": a.enrichAccountPublic(acc), "jobs_updated": false}
 	if a.qinglong.configured() {
 		setting, settingErr := a.db.AccountPushSettingOrDefault(r.Context(), acc.ID)
 		if settingErr == nil {

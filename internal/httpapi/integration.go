@@ -74,7 +74,7 @@ func (a *App) handleIntegrationAccounts(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	accounts, ok := accountListForRequest(w, r, accounts)
+	accounts, _, ok := accountListForRequest(w, r, accounts)
 	if !ok {
 		return
 	}

@@ -126,6 +126,8 @@ func (a *App) handleAccountMerge(w http.ResponseWriter, r *http.Request) {
 	for _, id := range ids {
 		a.invalidateProxyLease(id)
 		a.clearKeepAliveRetry(id)
+		a.circuit.forget(id)
+		a.notifier.forget(id)
 	}
 	warning := a.syncUpdatedAccountReferences(merged)
 	writeJSON(w, 200, map[string]any{"mode": "merged", "account": merged.Public(), "removed_id": source.ID, "warning": warning, "note": "原 ID 已保留，来源 ID " + strconv.FormatInt(source.ID, 10) + " 已释放；手动维护的外部引用请检查"})

@@ -280,10 +280,10 @@ func (a *App) invokeWithFleet(ctx context.Context, acc *store.WechatAccount, app
 		// still serves it standalone.
 		return a.invokeWXApp(ctx, acc, appID, payload, call)
 	}
-	var lastErr error
+	var bestErr error
 	preferNonAppstore := wxOperation(ctx) == eventlog.OpH5Code && a.h5PreferNonAppstoreEnabled()
-	for _, member := range fleetOrderForOperation(members, a.activeFleetDemotions(members), preferNonAppstore) {
-
+	ordered := fleetOrderForOperation(members, a.activeFleetDemotions(members), preferNonAppstore)
+	for i, member := range ordered {
 		fleetMarkUsed(member.ID)
 		result, callErr := a.invokeWXApp(ctx, member, appID, payload, call)
 		if callErr == nil {
@@ -297,7 +297,12 @@ func (a *App) invokeWithFleet(ctx context.Context, acc *store.WechatAccount, app
 			return nil, callErr
 		}
 		a.markFleetMemberFailed(member.ID)
-		lastErr = callErr
+		if bestErr == nil || fleetFailurePriority(callErr) > fleetFailurePriority(bestErr) {
+			bestErr = callErr
+		}
+		if i+1 == len(ordered) {
+			break
+		}
 		a.events.Emit("fleet.failover", eventlog.Fields{
 			AccountID: member.ID,
 			Channel:   eventlog.ChannelFor(protocol.ProviderOf(member)),
@@ -305,7 +310,22 @@ func (a *App) invokeWithFleet(ctx context.Context, acc *store.WechatAccount, app
 			Source:    "next-member",
 		})
 	}
-	return nil, lastErr
+	return nil, bestErr
+}
+
+// Keep the first real refusal. A member that could not even be called must
+// not turn a sibling's diagnostic into a fleet-wide rescan instruction.
+func fleetFailurePriority(err error) int {
+	var expired accountExpiredError
+	var held *circuitOpenError
+	switch {
+	case errors.As(err, &expired):
+		return 0
+	case errors.As(err, &held), errors.Is(err, errLoginBudget), errors.Is(err, protocol.ErrCachedSessionUnavailable):
+		return 1
+	default:
+		return 2
+	}
 }
 
 type fleetMemberReferenceError struct{ PrimaryID int64 }

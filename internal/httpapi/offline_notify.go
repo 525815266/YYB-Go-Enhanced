@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 )
 
 const offlineNotifyTimeout = 20 * time.Second
+const protocolWarning = "protocol_warning"
 
 // pushTarget is one notification channel. Token is a secret: it never reaches
 // logs, events, error messages or API responses.
@@ -31,13 +33,22 @@ type pushTarget struct {
 	Topic   string
 }
 
-// offlineNotifier tells the operator channel and the account's own push
-// channel that an authorization needs a new scan, once per authorization.
+type noticeKey struct {
+	accountID int64
+	warning   bool
+}
+
+type noticeDelivery struct {
+	scannedAt int64
+	sending   bool
+	delivered map[[32]byte]bool
+}
+
 type offlineNotifier struct {
 	send func(context.Context, pushTarget, string, string) error
 
 	mu       sync.Mutex
-	notified map[int64]int64 // account ID -> scan time of the notified authorization
+	notified map[noticeKey]*noticeDelivery
 	inflight sync.WaitGroup
 }
 
@@ -47,20 +58,35 @@ func newOfflineNotifier(timeout time.Duration) *offlineNotifier {
 		send: func(ctx context.Context, t pushTarget, title, content string) error {
 			return postPush(ctx, client, t, title, content)
 		},
-		notified: map[int64]int64{},
+		notified: map[noticeKey]*noticeDelivery{},
 	}
 }
 
-// claim reports whether this authorization of the account still needs a
-// notice. A re-scan records a new scan time and may notify again.
-func (n *offlineNotifier) claim(accountID, scannedAt int64) bool {
+// Only one worker owns a delivery's target set. A replacement scan gets
+// independent state even if the previous sender is still finishing.
+func (n *offlineNotifier) claim(key noticeKey, scannedAt int64) *noticeDelivery {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if last, ok := n.notified[accountID]; ok && last == scannedAt {
-		return false
+	d := n.notified[key]
+	if d != nil && (d.scannedAt > scannedAt || d.scannedAt == scannedAt && d.sending) {
+		return nil
 	}
-	n.notified[accountID] = scannedAt
-	return true
+	if d == nil || d.scannedAt != scannedAt {
+		d = &noticeDelivery{scannedAt: scannedAt, delivered: make(map[[32]byte]bool)}
+		n.notified[key] = d
+	}
+	d.sending = true
+	return d
+}
+
+func (n *offlineNotifier) forget(accountID int64) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	delete(n.notified, noticeKey{accountID, true})
+	delete(n.notified, noticeKey{accountID, false})
 }
 
 func (n *offlineNotifier) wait() {
@@ -69,16 +95,16 @@ func (n *offlineNotifier) wait() {
 	}
 }
 
-// notifyOffline is called once an account has transitioned to expired or
-// session_only because its authorization was rejected. acc is the snapshot
-// taken before the transition; delivery is asynchronous and never blocks
-// keepalive or protocol requests.
+// The session circuit warning and a confirmed offline transition are separate
+// notices. Only successful deliveries count, independently for each target.
 func (a *App) notifyOffline(acc *store.WechatAccount, status string, cause error) {
 	if a.notifier == nil || acc == nil {
 		return
 	}
 	scannedAt := protocol.CredentialsFromMap(acc.Credentials).RefreshTokenObservedAt
-	if !a.notifier.claim(acc.ID, scannedAt) {
+	key := noticeKey{acc.ID, status == protocolWarning}
+	delivery := a.notifier.claim(key, scannedAt)
+	if delivery == nil {
 		return
 	}
 	snapshot := *acc
@@ -87,6 +113,11 @@ func (a *App) notifyOffline(acc *store.WechatAccount, status string, cause error
 	a.notifier.inflight.Add(1)
 	go func() {
 		defer a.notifier.inflight.Done()
+		defer func() {
+			a.notifier.mu.Lock()
+			delivery.sending = false
+			a.notifier.mu.Unlock()
+		}()
 		ctx, cancel := context.WithTimeout(context.Background(), offlineNotifyTimeout)
 		defer cancel()
 		targets := a.offlineTargets(ctx, &snapshot)
@@ -95,13 +126,44 @@ func (a *App) notifyOffline(acc *store.WechatAccount, status string, cause error
 		}
 		title, content := offlineMessage(&snapshot, status, rejections, at)
 		fields := eventlog.ForAccount(&snapshot)
+		sent, failed := "account.notified", "account.notify_failed"
+		if key.warning {
+			sent, failed = "protocol.notified", "protocol.notify_failed"
+		}
 		for _, target := range targets {
-			if err := a.notifier.send(ctx, target, title, content); err != nil {
-				a.events.Emit("account.notify_failed", fields)
-				log.Printf("notify: account id=%d channel=%s offline notice failed: %v", snapshot.ID, target.Channel, err)
+			// Track distinct destinations without retaining tokens in the map.
+			encoded, _ := json.Marshal(target)
+			id := sha256.Sum256(encoded)
+			if delivery.delivered[id] {
 				continue
 			}
-			a.events.Emit("account.notified", fields)
+			for attempt := 0; attempt < 2; attempt++ {
+				if attempt > 0 {
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(250 * time.Millisecond):
+					}
+				}
+				a.notifier.mu.Lock()
+				current := a.notifier.notified[key] == delivery
+				a.notifier.mu.Unlock()
+				if !current || ctx.Err() != nil {
+					return
+				}
+				sendCtx, done := context.WithTimeout(ctx, offlineNotifyTimeout/time.Duration(2*len(targets)))
+				err := a.notifier.send(sendCtx, target, title, content)
+				done()
+				if err == nil {
+					delivery.delivered[id] = true
+					a.events.Emit(sent, fields)
+					break
+				}
+			}
+			if !delivery.delivered[id] {
+				a.events.Emit(failed, fields)
+				log.Printf("notify: account id=%d channel=%s notice failed", snapshot.ID, target.Channel)
+			}
 		}
 	}()
 }
@@ -116,7 +178,7 @@ func (a *App) offlineTargets(ctx context.Context, acc *store.WechatAccount) []pu
 	}
 	target, err := a.accountPushTarget(ctx, acc.ID)
 	if err != nil {
-		log.Printf("notify: account id=%d push setting unavailable: %v", acc.ID, err)
+		log.Printf("notify: account id=%d push setting unavailable", acc.ID)
 		return targets
 	}
 	for _, existing := range targets {
@@ -188,6 +250,8 @@ func offlineMessage(acc *store.WechatAccount, status string, rejections []eventl
 	state := "授权已失效，需要重新扫码"
 	if status == store.StatusSessionOnly {
 		state = "授权被拒，仅剩缓存会话（需补授权），请尽快重新扫码"
+	} else if status == protocolWarning {
+		state = "小程序取码连续被拒，已暂停请求。尚不能判定授权失效。"
 	}
 	lines := []string{"账号：" + name, "渠道：" + channel, "状态：" + state, "时间：" + at.Format("2006-01-02 15:04:05")}
 	if len(rejections) > 0 {
@@ -200,6 +264,10 @@ func offlineMessage(acc *store.WechatAccount, status string, rejections []eventl
 			parts = append(parts, part)
 		}
 		lines = append(lines, "诊断："+strings.Join(parts, "；"))
+	}
+	if status == protocolWarning {
+		lines = append(lines, "请等待冷却结束，以后续正常取码结果确认是否恢复。")
+		return "YYB Go 小程序协议异常", strings.Join(lines, "\n")
 	}
 	lines = append(lines, "请打开 YYB Go 控制台重新扫码。")
 	return "YYB Go 账号需要重新扫码", strings.Join(lines, "\n")

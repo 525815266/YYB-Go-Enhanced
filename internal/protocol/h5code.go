@@ -77,9 +77,10 @@ func (p *Pool) GetH5Code(ctx context.Context, loginBuffer string, request oauth.
 	// A dial failure may fall back before any authorization bytes are sent.
 	// Pool.run also retries after a response failure; that is unsafe for H5.
 	st.FallbackDirect = fallbackDirect
+	// H5 success is not wx.login evidence. Neither path may extend its
+	// verification window or clear the mini-program's stale-ticket marker.
 	result, err := p.requestH5OAuthCode(ctx, st, strings.TrimSpace(request.AppID), auth)
 	if err == nil {
-		p.markSessionVerified(firstAccount(expected), accountID, st)
 		return result, nil
 	}
 	// Direct authorization failed with business code -12028 without issuing a
@@ -87,12 +88,7 @@ func (p *Pool) GetH5Code(ctx context.Context, loginBuffer string, request oauth.
 	// rejections are not retried on another route.
 	var rejected *ErrH5OAuthBusinessRejected
 	if errors.As(err, &rejected) && rejected.Ret == -12028 && p.H5A8KeyFallbackEnabled() {
-		a8Result, a8Err := p.requestH5OAuthCodeA8Key(ctx, st, strings.TrimSpace(request.AppID), auth)
-		if a8Err == nil {
-			p.markSessionVerified(firstAccount(expected), accountID, st)
-			return a8Result, nil
-		}
-		return nil, a8Err
+		return p.requestH5OAuthCodeA8Key(ctx, st, strings.TrimSpace(request.AppID), auth)
 	}
 	return nil, err
 }

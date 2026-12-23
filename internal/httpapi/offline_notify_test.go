@@ -279,9 +279,67 @@ func TestOfflineNoticeNeedsAConfiguredChannel(t *testing.T) {
 	app := newKeepAliveTestApp(t)
 	defer app.Close()
 	sent := captureNotices(app)
-	app.notifyOffline(scannedAccount(t, app, "openid-quiet", 1), "expired", nil)
+	acc := scannedAccount(t, app, "openid-quiet", 1)
+	app.notifyOffline(acc, "expired", nil)
 	if got := sent(); len(got) != 0 {
 		t.Fatalf("notices without a channel = %d", len(got))
+	}
+	app.cfg.NotifyChannel = "pushplus"
+	app.notifyOffline(acc, "expired", nil)
+	if len(sent()) != 1 {
+		t.Fatal("missing configuration consumed the notification")
+	}
+}
+
+func TestOfflineNoticeFailedAttemptIsNotDelivery(t *testing.T) {
+	app := newKeepAliveTestApp(t)
+	defer app.Close()
+	app.cfg.NotifyChannel = "pushplus"
+	acc := scannedAccount(t, app, "openid-retry", 1)
+	attempts := 0
+	app.notifier.send = func(context.Context, pushTarget, string, string) error {
+		attempts++
+		if attempts <= 2 {
+			return errors.New("temporary failure")
+		}
+		return nil
+	}
+	app.notifyOffline(acc, store.StatusSessionOnly, nil)
+	app.notifier.wait()
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, expected one bounded retry", attempts)
+	}
+	app.notifyOffline(acc, "expired", nil)
+	app.notifier.wait()
+	app.notifyOffline(acc, "expired", nil)
+	app.notifier.wait()
+	if attempts != 3 {
+		t.Fatalf("attempts = %d, expected one later successful delivery", attempts)
+	}
+}
+
+func TestOfflineNoticeConcurrentAndRescan(t *testing.T) {
+	app := newKeepAliveTestApp(t)
+	defer app.Close()
+	app.cfg.NotifyChannel = "pushplus"
+	acc := scannedAccount(t, app, "openid-concurrent", 0)
+	sent := captureNotices(app)
+	var requests sync.WaitGroup
+	for range 20 {
+		requests.Add(1)
+		go func() {
+			defer requests.Done()
+			app.notifyOffline(acc, "expired", nil)
+		}()
+	}
+	requests.Wait()
+	if len(sent()) != 1 {
+		t.Fatal("concurrent notices were not deduplicated")
+	}
+	app.notifier.forget(acc.ID)
+	app.notifyOffline(acc, "expired", nil)
+	if len(sent()) != 2 {
+		t.Fatal("a new scan without a timestamp must reset delivery state")
 	}
 }
 
@@ -361,5 +419,23 @@ func TestAccountPushChannelReceivesOfflineNotice(t *testing.T) {
 	app.notifyOffline(&rescanned, "expired", nil)
 	if got := sent(); len(got) != 3 || got[2].target.Channel != "pushplus" {
 		t.Fatalf("disabled account push still notified: %+v", got)
+	}
+
+	app.cfg.DisableAccountPushNotify = false
+	attempts := map[string]int{}
+	app.notifier.send = func(_ context.Context, target pushTarget, _, _ string) error {
+		attempts[target.Channel]++
+		if target.Channel == "serverchan" && attempts[target.Channel] <= 2 {
+			return errors.New("failed")
+		}
+		return nil
+	}
+	rescanned.Credentials["refresh_token_observed_at"] = int64(100)
+	app.notifyOffline(&rescanned, store.StatusSessionOnly, nil)
+	app.notifier.wait()
+	app.notifyOffline(&rescanned, "expired", nil)
+	app.notifier.wait()
+	if attempts["pushplus"] != 1 || attempts["serverchan"] != 3 {
+		t.Fatalf("partial delivery repeated a successful channel or lost a failed one: %v", attempts)
 	}
 }

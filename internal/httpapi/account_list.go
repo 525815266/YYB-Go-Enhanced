@@ -12,18 +12,18 @@ import (
 // explicit fleet. Its status summarizes the best visible member. Identity and
 // profile remain the primary's; the console opts into the real member records.
 // Selection uses stored status only; listing never refreshes or probes a login.
-func accountListForRequest(w http.ResponseWriter, r *http.Request, accounts []*store.WechatAccount) ([]*store.WechatAccount, bool) {
+func accountListForRequest(w http.ResponseWriter, r *http.Request, accounts []*store.WechatAccount) (list []*store.WechatAccount, includeMembers, ok bool) {
 	if value := r.URL.Query().Get("include_members"); value != "" {
 		include, err := strconv.ParseBool(value)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "include_members must be a boolean")
-			return nil, false
+			return nil, false, false
 		}
 		if include {
-			return accounts, true
+			return accounts, true, true
 		}
 	}
-	return accountRepresentatives(accounts), true
+	return accountRepresentatives(accounts), false, true
 }
 
 func accountRepresentatives(accounts []*store.WechatAccount) []*store.WechatAccount {

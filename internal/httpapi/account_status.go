@@ -53,5 +53,5 @@ func (a *App) handleAccountStatus(w http.ResponseWriter, r *http.Request) {
 	if updated == nil {
 		updated = acc
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"account": updated.Public(), "status": body.Status, "qinglong_cleanup": cleanup})
+	writeJSON(w, http.StatusOK, map[string]any{"account": a.enrichAccountPublic(updated), "status": body.Status, "qinglong_cleanup": cleanup})
 }
