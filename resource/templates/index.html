@@ -995,7 +995,7 @@
   <link rel="stylesheet" href="/static/css/scan-channel.css?v=049">
   <link rel="stylesheet" href="/static/css/multi-channel.css?v=20261109">
   <script src="/static/js/scan-channel.js?v=094"></script>
-  <script src="/static/js/fleet-ui.js?v=20261214"></script>
+  <script src="/static/js/fleet-ui.js?v=20261223"></script>
 </head>
 <body>
   <div class="app">
@@ -1481,12 +1481,6 @@
       return "待确认";
     }
 
-    function statusClass(status) {
-      if (status === "alive") return "alive";
-      if (status === "expired") return "expired";
-      return "unknown";
-    }
-
     function proxyText(config) {
       if (!config || !config.configured) return "直连";
       if (config.provider_profile_id) return `供应商代理${config.region_city ? ` · ${config.region_city}` : config.region_province ? ` · ${config.region_province}` : " · 全国"}`;
@@ -1578,14 +1572,34 @@
     }
 
     let heartbeatRefreshPending = false;
+    let accountLoadsPending = 0;
     async function refreshHeartbeatBars() {
-      if (document.hidden || heartbeatRefreshPending || !document.querySelector("[data-hb-account]")) return;
+      // PCMgr and other channels have no heartbeat row, but their status
+      // still changes. Never replace an in-progress edit with an older poll.
+      if (document.hidden || heartbeatRefreshPending || accountLoadsPending || !state.accounts.length) return;
       heartbeatRefreshPending = true;
+      const before = state.accounts.slice();
       try {
         const accounts = await api("GET", "/accounts?include_members=1");
-        if (!Array.isArray(accounts)) return;
+        if (!Array.isArray(accounts) || accountLoadsPending || before.length !== state.accounts.length ||
+            before.some((item, i) => item !== state.accounts[i])) return;
         const byID = new Map(accounts.map(account => [String(account.id), account]));
-        for (const account of state.accounts) account.heartbeat = byID.get(String(account.id))?.heartbeat;
+        const fields = ["openid", "fleet_primary_id", "scan_product", "status", "protocol_health",
+          "rescan_recommended", "credential_expires_at", "refresh_token_observed_at", "remark", "nickname"];
+        const changed = before.length !== accounts.length || before.some(account => {
+          const next = byID.get(String(account.id));
+          return !next || fields.some(field => account[field] !== next[field]);
+        });
+        if (changed) {
+          if (document.querySelector("dialog[open], .account-status-toggle[aria-expanded=true], [data-confirm-status]:disabled")) return;
+          const selected = getSelectedAccount();
+          const keepRemark = selected && byID.get(String(selected.id))?.openid === selected.openid &&
+            ($("accountRemarkInput").value !== (selected.remark || "") || document.activeElement === $("accountRemarkInput"));
+          state.accounts = accounts;
+          renderAccounts({keepRemark});
+          return;
+        }
+        for (const account of before) account.heartbeat = byID.get(String(account.id))?.heartbeat;
         const now = Math.floor(Date.now() / 1000);
         for (const slot of document.querySelectorAll("[data-hb-account]")) {
           const account = byID.get(slot.dataset.hbAccount);
@@ -1593,7 +1607,7 @@
           slot.parentElement.classList.toggle("lifecycle-compact", !!account?.heartbeat);
         }
       } catch {
-        // Keep the last received heartbeat status until the next refresh.
+        // Keep the last received status until the next refresh.
       } finally {
         heartbeatRefreshPending = false;
       }
@@ -1650,12 +1664,12 @@
       return state.accounts.find(item => item.openid === state.selectedOpenID) || null;
     };
 
-    function syncSelectedAccount() {
+    function syncSelectedAccount(keepRemark = false) {
       const selected = getSelectedAccount();
       const label = selected ? accountName(selected) : "未选择";
       $("selectedAccountName").textContent = label;
       $("currentAccountText").textContent = label;
-      $("accountRemarkInput").value = selected?.remark || "";
+      if (!keepRemark) $("accountRemarkInput").value = selected?.remark || "";
       $("accountRemarkInput").disabled = !selected;
       $("saveRemarkBtn").disabled = !selected;
       $("syncQingLongBtn").disabled = !selected || state.syncingAccount;
@@ -1698,13 +1712,13 @@
       $("accountWorkspace").appendChild(dock);
     }
 
-    function renderStats() {
+    function renderStats(keepRemark = false) {
       $("accountCount").textContent = String(state.accounts.length);
-      $("aliveCount").textContent = String(state.accounts.filter(item => item.status === "alive").length);
-      $("expiredCount").textContent = String(state.accounts.filter(item => item.status === "expired").length);
-      $("pendingCount").textContent = String(state.accounts.filter(item => item.status !== "alive" && item.status !== "expired").length);
+      const counts = {alive: 0, expired: 0, pending: 0};
+      for (const account of state.accounts) counts[FleetUI.health(account).bucket]++;
+      for (const bucket of Object.keys(counts)) $(`${bucket}Count`).textContent = String(counts[bucket]);
       $("featureCount").textContent = String(state.features.length);
-      syncSelectedAccount();
+      syncSelectedAccount(keepRemark);
     }
 
     function selectAccount(account) {
@@ -1737,13 +1751,13 @@
       }
     }
 
-    function renderAccounts() {
+    function renderAccounts({keepRemark = false} = {}) {
       const strip = $("accountStrip");
       parkMobileAccountActions();
       const query = $("accountSearch").value.trim().toLocaleLowerCase();
       const filter = $("accountStatusFilter").value;
       const visible = state.accounts.filter(account => {
-        const status = account.status === "alive" || account.status === "expired" ? account.status : "pending";
+        const status = FleetUI.health(account).bucket;
         return (filter === "all" || status === filter) && (!query || [accountName(account), account.nickname, account.remark, account.id, account.openid].some(value => String(value ?? "").toLocaleLowerCase().includes(query)));
       });
       // Accounts of one fleet share a card, shown whenever one of them matches.
@@ -1774,8 +1788,8 @@
         const name = accountName(account);
 		const proxy = proxyText(state.proxyConfigs.get(String(account.id)));
         const isExpired = account.status === "expired";
-        const cls = isExpired ? "expired" : account.rescan_recommended ? "warning" : statusClass(account.status);
-        const status = isExpired ? "已失效" : account.status === "session_only" ? "需补授权" : account.rescan_recommended ? "建议重扫" : statusText(account.status);
+        const {tone, text: status, tip} = FleetUI.health(account);
+        const cls = tone === "warn" ? "warning" : tone;
         const pendingConfirmation = account.status !== "alive" && account.status !== "expired" && account.status !== "session_only";
         const button = document.createElement("article");
         const justExpired = isExpired && previouslyExpired !== null && !previouslyExpired.has(account.id);
@@ -1794,7 +1808,7 @@
               <span class="account-header-tools">
               ${pendingConfirmation
                 ? `<button type="button" class="account-status account-status-toggle ${cls}" aria-expanded="false" aria-controls="confirm-account-${account.id}" aria-label="确认账号 ${escapeHTML(number)} 的状态"><span class="status-dot"></span>${status}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>`
-                : `<span class="account-status ${cls}" title="${account.status === "session_only" ? "授权已拒绝，原会话可尝试使用，不代表保活恢复" : account.rescan_recommended ? "RefreshToken 已使用约 25 天，建议在失效前重新扫码" : ""}"><span class="status-dot"></span>${status}</span>`}
+                : `<span class="account-status ${cls}" title="${tip || (account.status === "session_only" ? "授权已拒绝，原会话可尝试使用，不代表保活恢复" : account.rescan_recommended ? "RefreshToken 已使用约 25 天，建议在失效前重新扫码" : "")}"><span class="status-dot"></span>${status}</span>`}
               <span class="scan-channel-badge" title="扫码渠道：${scanChannelName(account.scan_product)}" aria-label="${scanChannelName(account.scan_product)} 渠道"><img alt="" src="/static/images/scan-${scanChannelBadge(account.scan_product)}.png?v=095"></span>
               </span>
             </span>
@@ -1830,7 +1844,7 @@
         strip.appendChild(button);
       }
       state.expiredSeen = new Set(state.accounts.filter(item => item.status === "expired").map(item => item.id));
-      renderStats();
+      renderStats(keepRemark);
     }
 
     async function loadAccountProxySummary() {
@@ -2047,6 +2061,7 @@
     }
 
     async function loadAccounts({background = false} = {}) {
+      accountLoadsPending++;
       if (!background) {
         parkMobileAccountActions();
         $("accountStrip").innerHTML = `<div class="empty-state">账号加载中</div>`;
@@ -2071,6 +2086,8 @@
           $("accountStrip").innerHTML = `<div class="empty-state">账号加载失败：${escapeHTML(error.data?.detail || error.message)}</div>`;
         }
         setActivity("账号列表加载失败");
+      } finally {
+        accountLoadsPending--;
       }
     }
 

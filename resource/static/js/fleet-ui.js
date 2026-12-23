@@ -27,15 +27,18 @@
   }
 
   function health(account) {
-    const expired = account.status === 'expired';
-    const tone = expired ? 'expired' : account.rescan_recommended ? 'warn' : account.status === 'alive' ? 'alive' : 'unknown';
-    const text = expired ? '已失效' : account.status === 'session_only' ? '需补授权' : account.rescan_recommended ? '建议重扫' : statusText(account.status);
-    return {tone, text};
+    if (account.status === 'expired') return {tone: 'expired', text: '已失效', bucket: 'expired'};
+    if (account.status === 'session_only') return {tone: 'warn', text: '需补授权', bucket: 'pending'};
+    if (account.protocol_health === 'degraded') return {tone: 'warn', text: '协议异常', bucket: 'pending', tip: '小程序取码连续被拒，已暂停请求，不代表授权失效'};
+    if (account.protocol_health === 'unverified') return {tone: 'warn', text: '待验证', bucket: 'pending', tip: '冷却已结束，等待下次小程序取码确认'};
+    const bucket = account.status === 'alive' ? 'alive' : 'pending';
+    if (account.rescan_recommended) return {tone: 'warn', text: '建议重扫', bucket};
+    return {tone: bucket === 'alive' ? 'alive' : 'unknown', text: statusText(account.status), bucket};
   }
 
   function summary(group) {
     const total = group.members.length;
-    const usable = group.members.filter(member => member.status === 'alive').length;
+    const usable = group.members.filter(member => health(member).bucket === 'alive').length;
     const tones = group.members.map(member => health(member).tone);
     if (tones.every(tone => tone === 'alive')) return {cls: 'alive', text: `${total} 个渠道可用`};
     if (group.members.every(member => member.status === 'expired')) return {cls: 'expired', text: '全部失效'};
@@ -328,5 +331,5 @@
     if ([...select.options].some(option => option.value === current)) select.value = current;
   }
 
-  window.FleetUI = {groups, card, isFleet, fleetKey, bindMergeDialog, fillLinkProducts, scanHref: account => `/scan?ref=${encodeURIComponent(fleetKey(account))}`};
+  window.FleetUI = {groups, health, card, isFleet, fleetKey, bindMergeDialog, fillLinkProducts, scanHref: account => `/scan?ref=${encodeURIComponent(fleetKey(account))}`};
 })();
