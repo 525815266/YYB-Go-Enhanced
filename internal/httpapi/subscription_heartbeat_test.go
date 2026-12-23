@@ -57,6 +57,53 @@ func TestWriteCallbackErrorCoversGameAssistTerminalErrors(t *testing.T) {
 	}
 }
 
+func TestWriteCallbackErrorIncludesAppstoreUpstreamCode(t *testing.T) {
+	t.Run("with upstream code", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		err := &qr.AppstoreCallbackError{
+			Status: http.StatusForbidden,
+			Code:   qr.AppstoreCodeLoginRisk,
+			Reason: "该微信账号存在登录风险，暂时无法登录 PC 应用宝，账号未保存",
+		}
+		if !writeCallbackError(w, err) {
+			t.Fatal("writeCallbackError returned false")
+		}
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("HTTP status = %d, want 422", w.Code)
+		}
+		var body struct {
+			Msg  string         `json:"msg"`
+			Data map[string]any `json:"data"`
+		}
+		if decErr := json.Unmarshal(w.Body.Bytes(), &body); decErr != nil {
+			t.Fatal(decErr)
+		}
+		if body.Data["stage"] != "appstore_oauth_callback" || body.Data["upstream_http_status"] != float64(403) || body.Data["upstream_code"] != float64(-105) {
+			t.Fatalf("unexpected data: %#v", body.Data)
+		}
+	})
+
+	t.Run("without upstream code", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		err := &qr.AppstoreCallbackError{
+			Status: http.StatusForbidden,
+			Reason: "回调请求被拒绝（设备标识无效或未登记），账号未保存",
+		}
+		if !writeCallbackError(w, err) {
+			t.Fatal("writeCallbackError returned false")
+		}
+		var body struct {
+			Data map[string]any `json:"data"`
+		}
+		if decErr := json.Unmarshal(w.Body.Bytes(), &body); decErr != nil {
+			t.Fatal(decErr)
+		}
+		if _, ok := body.Data["upstream_code"]; ok {
+			t.Fatalf("unexpected upstream_code in data: %#v", body.Data)
+		}
+	})
+}
+
 func TestAccountsEndpointIncludesHeartbeatForAppstoreAndGameAssist(t *testing.T) {
 	app := newKeepAliveTestApp(t)
 	defer app.Close()

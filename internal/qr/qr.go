@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -586,18 +587,88 @@ func (c *Client) GetLoginBuffer(ctx context.Context, sess *Session) (protocol.Lo
 	return protocol.LoginBufferResult{LoginBuffer: lb, Credentials: *sess.Credentials}, nil
 }
 
-// AppstoreCallbackError contains only safe diagnostics, never the callback URL.
+const (
+	// Known business error codes returned by pcyyb_oauth on HTTP 403.
+	AppstoreCodeLoginRisk     = -105
+	AppstoreCodeNoAuth        = -107
+	AppstoreCodeParamsInvalid = -109
+)
+
+// AppstoreCallbackError contains only safe diagnostics, never the callback URL
+// or raw upstream response text.
 type AppstoreCallbackError struct {
 	Status     int
+	Code       int
 	Reason     string
 	Redirected bool
 }
 
 func (e *AppstoreCallbackError) Error() string {
 	if e.Status != 0 {
+		if e.Code != 0 {
+			return fmt.Sprintf("应用宝授权回调失败（HTTP %d，code=%d）：%s", e.Status, e.Code, e.Reason)
+		}
 		return fmt.Sprintf("应用宝授权回调失败（HTTP %d）：%s", e.Status, e.Reason)
 	}
 	return "应用宝授权回调失败：" + e.Reason
+}
+
+// IsDeviceRejection reports whether an HTTP 403 callback refusal indicates an
+// invalid, stale, or unregistered device identity rather than account risk
+// control (e.g. -105) or parameter rejection (e.g. -109).
+func (e *AppstoreCallbackError) IsDeviceRejection() bool {
+	return e != nil && e.Status == http.StatusForbidden && !e.Redirected &&
+		e.Code == AppstoreCodeNoAuth
+}
+
+func parseAppstoreCallbackCode(body []byte) int {
+	var env struct {
+		Code json.RawMessage `json:"code"`
+	}
+	if json.Unmarshal(body, &env) != nil {
+		return 0
+	}
+	raw := bytes.TrimSpace(env.Code)
+	if len(raw) == 0 {
+		return 0
+	}
+	if raw[0] == '"' {
+		var s string
+		if json.Unmarshal(raw, &s) != nil {
+			return 0
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(s))
+		if err != nil {
+			return 0
+		}
+		return n
+	}
+	n, err := strconv.Atoi(string(raw))
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+func appstoreCallbackReason(status, code int, redirected bool) string {
+	if status != http.StatusForbidden {
+		return "上游返回异常状态"
+	}
+	if redirected {
+		return "回调跳转后的请求被拒绝，账号未保存"
+	}
+	switch code {
+	case AppstoreCodeLoginRisk:
+		return "上游拒绝登录（账号存在登录风险，暂时无法登录 PC 应用宝），账号未保存，请使用官方客户端确认账号状态"
+	case 0:
+		return "回调请求被拒绝（原因未确认），账号未保存"
+	case AppstoreCodeNoAuth:
+		return "回调请求被拒绝（设备标识无效或未登记），账号未保存"
+	case AppstoreCodeParamsInvalid:
+		return "回调参数被拒绝，账号未保存（请重新扫码）"
+	default:
+		return "回调请求被上游拒绝，账号未保存"
+	}
 }
 
 func exchangeAppstore(ctx context.Context, sess *Session) (protocol.LoginBufferCredentials, error) {
@@ -639,21 +710,25 @@ func exchangeAppstore(ctx context.Context, sess *Session) (protocol.LoginBufferC
 	if err != nil {
 		return protocol.LoginBufferCredentials{}, &AppstoreCallbackError{Reason: "网络请求中断，授权结果未知"}
 	}
-	log.Printf("yyb-callback: guid=%s qimei36=%s 回调响应 HTTP %d", shortGUID(guid), shortID(qimei36), resp.StatusCode)
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+	const maxCallbackBody = 16 << 10
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxCallbackBody+1))
 	_ = resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		log.Printf("yyb-callback: guid=%s 失败响应体: %s", shortGUID(guid), strings.TrimSpace(string(body)))
 		redirected := resp.Request != nil && resp.Request.Response != nil
-		reason := "上游返回异常状态"
-		if resp.StatusCode == http.StatusForbidden {
-			reason = "回调请求被拒绝（设备标识无效或未登记），账号未保存"
-			if redirected {
-				reason = "回调跳转后的请求被拒绝，账号未保存"
-			}
+		code := 0
+		if resp.StatusCode == http.StatusForbidden && !redirected && readErr == nil && len(body) <= maxCallbackBody {
+			code = parseAppstoreCallbackCode(body)
 		}
-		return protocol.LoginBufferCredentials{}, &AppstoreCallbackError{Status: resp.StatusCode, Reason: reason, Redirected: redirected}
+		log.Printf("yyb-callback: 回调拒绝 HTTP %d code=%d redirected=%t", resp.StatusCode, code, redirected)
+		reason := appstoreCallbackReason(resp.StatusCode, code, redirected)
+		return protocol.LoginBufferCredentials{}, &AppstoreCallbackError{
+			Status:     resp.StatusCode,
+			Code:       code,
+			Reason:     reason,
+			Redirected: redirected,
+		}
 	}
+	log.Printf("yyb-callback: 回调响应 HTTP %d", resp.StatusCode)
 	creds, err := credentialsFromJar(sess.Jar, cb)
 	if err != nil {
 		return protocol.LoginBufferCredentials{}, &AppstoreCallbackError{Status: resp.StatusCode, Reason: "未收到必要的登录 Cookie"}

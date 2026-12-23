@@ -1,9 +1,11 @@
 package qr
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -329,4 +331,232 @@ func TestQuickAppstoreLoginSendsRequiredCallbackHeaders(t *testing.T) {
 	if len(registered()) != 1 {
 		t.Fatalf("expected registration only for unbound quick login, got %d", len(registered()))
 	}
+}
+
+func TestAppstoreCallback403DistinguishesBusinessCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		body             string
+		wantCode         int
+		wantSubstr       string
+		forbidSubstr     string
+		wantDeviceReject bool
+	}{
+		{
+			name:             "login risk -105",
+			body:             `{"code":-105,"msg":"您的账号存在登录风险，暂时无法登录PC应用宝。","user_info":null,"ext_info":null}`,
+			wantCode:         AppstoreCodeLoginRisk,
+			wantSubstr:       "官方客户端",
+			forbidSubstr:     "设备标识无效或未登记",
+			wantDeviceReject: false,
+		},
+		{
+			name:             "device no auth -107",
+			body:             `{"code":-107,"msg":"RC_NO_AUTH_ERR","user_info":null,"ext_info":null}`,
+			wantCode:         AppstoreCodeNoAuth,
+			wantSubstr:       "设备标识无效或未登记",
+			wantDeviceReject: true,
+		},
+		{
+			name:             "string code -107",
+			body:             `{"code":"-107","msg":"RC_NO_AUTH_ERR"}`,
+			wantCode:         AppstoreCodeNoAuth,
+			wantSubstr:       "code=-107",
+			wantDeviceReject: true,
+		},
+		{
+			name:             "params invalid -109",
+			body:             `{"code":-109,"msg":"RC_PARAMS_INVALID"}`,
+			wantCode:         AppstoreCodeParamsInvalid,
+			wantSubstr:       "回调参数被拒绝",
+			forbidSubstr:     "设备标识无效或未登记",
+			wantDeviceReject: false,
+		},
+		{
+			name:             "unknown code never leaks raw msg",
+			body:             `{"code":-999,"msg":"private-secret-leak"}`,
+			wantCode:         -999,
+			wantSubstr:       "code=-999",
+			forbidSubstr:     "private-",
+			wantDeviceReject: false,
+		},
+		{
+			name:             "empty body does not identify a device rejection",
+			body:             "",
+			wantCode:         0,
+			wantSubstr:       "原因未确认",
+			forbidSubstr:     "设备标识",
+		},
+		{
+			name:         "oversized response with valid prefix",
+			body:         `{"code":-107}` + strings.Repeat(" ", 16<<10),
+			wantSubstr:   "原因未确认",
+			forbidSubstr: "设备标识",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, s := appstoreFixture(t, func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					Request:    r,
+					StatusCode: http.StatusForbidden,
+					Body:       io.NopCloser(strings.NewReader(tc.body)),
+				}, nil
+			})
+			_, err := c.GetLoginBuffer(context.Background(), s)
+			var cbErr *AppstoreCallbackError
+			if !errors.As(err, &cbErr) {
+				t.Fatalf("err = %v, want *AppstoreCallbackError", err)
+			}
+			if cbErr.Status != http.StatusForbidden || cbErr.Code != tc.wantCode {
+				t.Fatalf("cbErr = %+v, want Status=403 Code=%d", cbErr, tc.wantCode)
+			}
+			if cbErr.IsDeviceRejection() != tc.wantDeviceReject {
+				t.Fatalf("IsDeviceRejection() = %v, want %v", cbErr.IsDeviceRejection(), tc.wantDeviceReject)
+			}
+			if !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("err.Error() = %q, want substring %q", err.Error(), tc.wantSubstr)
+			}
+			if tc.forbidSubstr != "" && strings.Contains(err.Error(), tc.forbidSubstr) {
+				t.Fatalf("err.Error() = %q, must not contain %q", err.Error(), tc.forbidSubstr)
+			}
+			for _, banned := range []string{"换号", "换代理", "其他渠道"} {
+				if strings.Contains(err.Error(), banned) {
+					t.Fatalf("err.Error() = %q, must not suggest %q", err.Error(), banned)
+				}
+			}
+		})
+	}
+}
+
+type failingReadCloser struct {
+	data []byte
+	done bool
+}
+
+func (f *failingReadCloser) Read(p []byte) (int, error) {
+	if !f.done && len(f.data) > 0 {
+		f.done = true
+		n := copy(p, f.data)
+		return n, errors.New("stream interrupted")
+	}
+	return 0, errors.New("stream interrupted")
+}
+
+func (f *failingReadCloser) Close() error { return nil }
+
+func TestAppstoreCallbackErrorLoggingAndCodeScope(t *testing.T) {
+	captureLogs := func(t *testing.T, fn func()) string {
+		t.Helper()
+		var buf bytes.Buffer
+		orig := log.Writer()
+		log.SetOutput(&buf)
+		t.Cleanup(func() { log.SetOutput(orig) })
+		fn()
+		return buf.String()
+	}
+
+	t.Run("direct 403 logs structured status and code without response body", func(t *testing.T) {
+		var gotErr error
+		logs := captureLogs(t, func() {
+			c, s := appstoreFixture(t, func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					Request:    r,
+					StatusCode: http.StatusForbidden,
+					Body:       io.NopCloser(strings.NewReader(`{"code":-105,"msg":"private-secret-body"}`)),
+				}, nil
+			})
+			_, gotErr = c.GetLoginBuffer(context.Background(), s)
+		})
+		var cbErr *AppstoreCallbackError
+		if !errors.As(gotErr, &cbErr) || cbErr.Status != http.StatusForbidden || cbErr.Code != AppstoreCodeLoginRisk || cbErr.Redirected {
+			t.Fatalf("gotErr = %v, want direct 403 code=-105", gotErr)
+		}
+		if strings.Contains(logs, "private-") {
+			t.Fatalf("logs leaked response body: %s", logs)
+		}
+		for _, want := range []string{"HTTP 403", "code=-105", "redirected=false"} {
+			if !strings.Contains(logs, want) {
+				t.Fatalf("logs = %q, want %q", logs, want)
+			}
+		}
+	})
+
+	t.Run("redirected 403 ignores body code and does not log body", func(t *testing.T) {
+		var gotErr error
+		logs := captureLogs(t, func() {
+			calls := 0
+			c, s := appstoreFixture(t, func(r *http.Request) (*http.Response, error) {
+				calls++
+				if calls == 1 {
+					return &http.Response{
+						Request:    r,
+						StatusCode: http.StatusFound,
+						Header:     http.Header{"Location": {"/finish"}},
+						Body:       http.NoBody,
+					}, nil
+				}
+				return &http.Response{
+					Request:    r,
+					StatusCode: http.StatusForbidden,
+					Body:       io.NopCloser(strings.NewReader(`{"code":-105,"msg":"private-redirect-body"}`)),
+				}, nil
+			})
+			_, gotErr = c.GetLoginBuffer(context.Background(), s)
+		})
+		var cbErr *AppstoreCallbackError
+		if !errors.As(gotErr, &cbErr) || cbErr.Status != http.StatusForbidden || !cbErr.Redirected || cbErr.Code != 0 {
+			t.Fatalf("gotErr = %v (cbErr=%+v), want redirected 403 with Code=0", gotErr, cbErr)
+		}
+		if strings.Contains(gotErr.Error(), "code=") || strings.Contains(gotErr.Error(), "private-") {
+			t.Fatalf("err.Error() = %q, unexpected code or body leak", gotErr.Error())
+		}
+		if strings.Contains(logs, "private-") || !strings.Contains(logs, "code=0") || !strings.Contains(logs, "redirected=true") {
+			t.Fatalf("unexpected logs: %s", logs)
+		}
+	})
+
+	t.Run("direct 502 ignores body code and does not log body", func(t *testing.T) {
+		var gotErr error
+		logs := captureLogs(t, func() {
+			c, s := appstoreFixture(t, func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					Request:    r,
+					StatusCode: http.StatusBadGateway,
+					Body:       io.NopCloser(strings.NewReader(`{"code":-105,"msg":"private-gateway-body"}`)),
+				}, nil
+			})
+			_, gotErr = c.GetLoginBuffer(context.Background(), s)
+		})
+		var cbErr *AppstoreCallbackError
+		if !errors.As(gotErr, &cbErr) || cbErr.Status != http.StatusBadGateway || cbErr.Code != 0 || cbErr.Redirected {
+			t.Fatalf("gotErr = %v (cbErr=%+v), want direct 502 with Code=0", gotErr, cbErr)
+		}
+		if strings.Contains(gotErr.Error(), "code=") || strings.Contains(gotErr.Error(), "private-") {
+			t.Fatalf("err.Error() = %q, unexpected code or body leak", gotErr.Error())
+		}
+		if strings.Contains(logs, "private-") || !strings.Contains(logs, "HTTP 502") || !strings.Contains(logs, "code=0") {
+			t.Fatalf("unexpected logs: %s", logs)
+		}
+	})
+
+	t.Run("direct 403 read error ignores partial body code", func(t *testing.T) {
+		var gotErr error
+		logs := captureLogs(t, func() {
+			c, s := appstoreFixture(t, func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					Request:    r,
+					StatusCode: http.StatusForbidden,
+					Body:       &failingReadCloser{data: []byte(`{"code":-105,"msg":"private-partial"}`)},
+				}, nil
+			})
+			_, gotErr = c.GetLoginBuffer(context.Background(), s)
+		})
+		var cbErr *AppstoreCallbackError
+		if !errors.As(gotErr, &cbErr) || cbErr.Status != http.StatusForbidden || cbErr.Code != 0 {
+			t.Fatalf("gotErr = %v (cbErr=%+v), want direct 403 with Code=0 on read error", gotErr, cbErr)
+		}
+		if strings.Contains(logs, "private-") || !strings.Contains(logs, "code=0") {
+			t.Fatalf("unexpected logs: %s", logs)
+		}
+	})
 }
