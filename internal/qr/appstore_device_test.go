@@ -21,6 +21,9 @@ import (
 
 func stubAppstoreRegister(t *testing.T) func() []string {
 	t.Helper()
+	// Device setup now has two network steps. Keep both offline for tests
+	// that assert only the QR flow, callback or registration count.
+	stubMintPCQimei36(t)
 	orig := registerAppstoreGUIDFn
 	var mu sync.Mutex
 	var recorded []string
@@ -61,7 +64,6 @@ func TestAppstoreDeviceNormalizationAndResolve(t *testing.T) {
 	}
 
 	registered := stubAppstoreRegister(t)
-	stubMintPCQimei36(t)
 
 	// 1. 新账号每次分配独立 UUIDv4 并登记一次
 	dev1, err := resolveAppstoreDevice(context.Background(), "", "", appstoreDialOptions{}, true, false)
