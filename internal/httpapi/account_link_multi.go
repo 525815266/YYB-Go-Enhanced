@@ -234,6 +234,7 @@ func (a *App) confirmMultiAccountLinkQR(w http.ResponseWriter, r *http.Request, 
 	a.clearKeepAliveRetry(acc.ID)
 	a.circuit.forget(acc.ID)
 	a.notifier.forget(acc.ID)
+	a.clearRenewalFailure(acc.ID)
 	a.events.Emit("account.scanned", eventlog.ForAccount(acc))
 	if err := a.activateScannedAccount(r.Context(), acc); err != nil {
 		writeProtocolCallError(w, err)

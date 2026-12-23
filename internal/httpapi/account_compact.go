@@ -109,12 +109,14 @@ func (a *App) handleAccountCompact(w http.ResponseWriter, r *http.Request) {
 	for oldID := range mapping {
 		a.circuit.forget(oldID)
 		a.notifier.forget(oldID)
+		a.clearRenewalFailure(oldID)
 		a.invalidateProxyLease(oldID)
 		a.clearKeepAliveRetry(oldID)
 	}
 	for _, newID := range mapping {
 		a.circuit.forget(newID)
 		a.notifier.forget(newID)
+		a.clearRenewalFailure(newID)
 		a.invalidateProxyLease(newID)
 		a.clearKeepAliveRetry(newID)
 	}

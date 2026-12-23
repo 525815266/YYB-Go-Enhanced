@@ -24,6 +24,7 @@ import (
 
 const offlineNotifyTimeout = 20 * time.Second
 const protocolWarning = "protocol_warning"
+const renewalFailingStatus = "renewal_failing"
 
 // pushTarget is one notification channel. Token is a secret: it never reaches
 // logs, events, error messages or API responses.
@@ -33,9 +34,17 @@ type pushTarget struct {
 	Topic   string
 }
 
+type noticeKind string
+
+const (
+	noticeOffline  noticeKind = "offline"
+	noticeProtocol noticeKind = "protocol"
+	noticeRenewal  noticeKind = "renewal"
+)
+
 type noticeKey struct {
 	accountID int64
-	warning   bool
+	kind      noticeKind
 }
 
 type noticeDelivery struct {
@@ -85,8 +94,9 @@ func (n *offlineNotifier) forget(accountID int64) {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	delete(n.notified, noticeKey{accountID, true})
-	delete(n.notified, noticeKey{accountID, false})
+	for _, kind := range []noticeKind{noticeOffline, noticeProtocol, noticeRenewal} {
+		delete(n.notified, noticeKey{accountID, kind})
+	}
 }
 
 func (n *offlineNotifier) wait() {
@@ -102,7 +112,13 @@ func (a *App) notifyOffline(acc *store.WechatAccount, status string, cause error
 		return
 	}
 	scannedAt := protocol.CredentialsFromMap(acc.Credentials).RefreshTokenObservedAt
-	key := noticeKey{acc.ID, status == protocolWarning}
+	kind := noticeOffline
+	if status == protocolWarning {
+		kind = noticeProtocol
+	} else if status == renewalFailingStatus {
+		kind = noticeRenewal
+	}
+	key := noticeKey{acc.ID, kind}
 	delivery := a.notifier.claim(key, scannedAt)
 	if delivery == nil {
 		return
@@ -127,8 +143,11 @@ func (a *App) notifyOffline(acc *store.WechatAccount, status string, cause error
 		title, content := offlineMessage(&snapshot, status, rejections, at)
 		fields := eventlog.ForAccount(&snapshot)
 		sent, failed := "account.notified", "account.notify_failed"
-		if key.warning {
+		switch key.kind {
+		case noticeProtocol:
 			sent, failed = "protocol.notified", "protocol.notify_failed"
+		case noticeRenewal:
+			sent, failed = "renewal.notified", "renewal.notify_failed"
 		}
 		for _, target := range targets {
 			// Track distinct destinations without retaining tokens in the map.
@@ -137,6 +156,7 @@ func (a *App) notifyOffline(acc *store.WechatAccount, status string, cause error
 			if delivery.delivered[id] {
 				continue
 			}
+			var lastErr error
 			for attempt := 0; attempt < 2; attempt++ {
 				if attempt > 0 {
 					select {
@@ -159,10 +179,11 @@ func (a *App) notifyOffline(acc *store.WechatAccount, status string, cause error
 					a.events.Emit(sent, fields)
 					break
 				}
+				lastErr = err
 			}
 			if !delivery.delivered[id] {
 				a.events.Emit(failed, fields)
-				log.Printf("notify: account id=%d channel=%s notice failed", snapshot.ID, target.Channel)
+				log.Printf("notify: account id=%d channel=%s notice failed: %v", snapshot.ID, target.Channel, lastErr)
 			}
 		}
 	}()
@@ -178,7 +199,7 @@ func (a *App) offlineTargets(ctx context.Context, acc *store.WechatAccount) []pu
 	}
 	target, err := a.accountPushTarget(ctx, acc.ID)
 	if err != nil {
-		log.Printf("notify: account id=%d push setting unavailable", acc.ID)
+		log.Printf("notify: account id=%d push setting unavailable: %v", acc.ID, err)
 		return targets
 	}
 	for _, existing := range targets {
@@ -252,6 +273,8 @@ func offlineMessage(acc *store.WechatAccount, status string, rejections []eventl
 		state = "授权被拒，仅剩缓存会话（需补授权），请尽快重新扫码"
 	} else if status == protocolWarning {
 		state = "小程序取码连续被拒，已暂停请求。尚不能判定授权失效。"
+	} else if status == renewalFailingStatus {
+		state = "后台凭据续期连续失败超过 30 分钟。尚不能判定授权失效，请检查网络与代理，并在控制台确认取码是否正常。"
 	}
 	lines := []string{"账号：" + name, "渠道：" + channel, "状态：" + state, "时间：" + at.Format("2006-01-02 15:04:05")}
 	if len(rejections) > 0 {
@@ -268,6 +291,10 @@ func offlineMessage(acc *store.WechatAccount, status string, rejections []eventl
 	if status == protocolWarning {
 		lines = append(lines, "请等待冷却结束，以后续正常取码结果确认是否恢复。")
 		return "YYB Go 小程序协议异常", strings.Join(lines, "\n")
+	}
+	if status == renewalFailingStatus {
+		lines = append(lines, "若持续失败或取码也开始失败，请打开控制台重新扫码。")
+		return "YYB Go 后台续期异常", strings.Join(lines, "\n")
 	}
 	lines = append(lines, "请打开 YYB Go 控制台重新扫码。")
 	return "YYB Go 账号需要重新扫码", strings.Join(lines, "\n")

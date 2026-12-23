@@ -1584,7 +1584,7 @@
         if (!Array.isArray(accounts) || accountLoadsPending || before.length !== state.accounts.length ||
             before.some((item, i) => item !== state.accounts[i])) return;
         const byID = new Map(accounts.map(account => [String(account.id), account]));
-        const fields = ["openid", "fleet_primary_id", "scan_product", "status", "protocol_health",
+        const fields = ["openid", "fleet_primary_id", "scan_product", "status", "protocol_health", "renewal_health",
           "rescan_recommended", "credential_expires_at", "refresh_token_observed_at", "remark", "nickname"];
         const changed = before.length !== accounts.length || before.some(account => {
           const next = byID.get(String(account.id));

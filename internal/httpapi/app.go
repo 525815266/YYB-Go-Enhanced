@@ -68,11 +68,11 @@ type Config struct {
 	// CORSAllowOrigins enables opt-in CORS (including OPTIONS preflight) on
 	// external protocol and health routes only; empty keeps same-origin policy.
 	CORSAllowOrigins []string
-	AdminUser       string
-	AdminPassword   string
-	CookieSecure    bool
-	EnablePCLogin   bool
-	SessionDuration time.Duration
+	AdminUser        string
+	AdminPassword    string
+	CookieSecure     bool
+	EnablePCLogin    bool
+	SessionDuration  time.Duration
 
 	// NotifyChannel/Token/Topic configure the operator's offline notices.
 	// Accounts with a script push channel also notify that channel unless
@@ -143,21 +143,21 @@ type App struct {
 	refreshCredentials func(context.Context, protocol.LoginBufferCredentials) (protocol.LoginBufferCredentials, error)
 	// oauthH5Invoke lets tests stub the web-authorize call behind the
 	// /wx/oauth auto-exchange; nil means the real /wx/h5code invoke.
-	oauthH5Invoke      wxappCall
-	checkLogin         func(context.Context, protocol.LoginBufferCredentials) (protocol.LoginBufferCredentials, error)
-	fetchLoginBuffer   func(context.Context, protocol.LoginBufferCredentials) (string, error)
-	exchangeAuthCode   func(context.Context, string, string) (protocol.LoginBufferResult, error)
-	fetchUserInfo      func(context.Context, protocol.LoginBufferCredentials) (map[string]any, error)
-	prepareScanSession func(context.Context, *store.WechatAccount, string, bool) error
-	renewNativeSession func(context.Context, *store.WechatAccount, string, time.Duration, time.Duration, bool) (bool, error)
-	qinglong           *qingLongClient
-	auth               *auth.Store
-	notifier           *offlineNotifier
-	circuit            *circuitBreaker
-	appIDs             *appIDPolicy
-	dynamicAppIDs      *dynamicAppIDDeny
-	pacer              *accountPacer
-	codeBurst          *codeBurstLimiter
+	oauthH5Invoke       wxappCall
+	checkLogin          func(context.Context, protocol.LoginBufferCredentials) (protocol.LoginBufferCredentials, error)
+	fetchLoginBuffer    func(context.Context, protocol.LoginBufferCredentials) (string, error)
+	exchangeAuthCode    func(context.Context, string, string) (protocol.LoginBufferResult, error)
+	fetchUserInfo       func(context.Context, protocol.LoginBufferCredentials) (map[string]any, error)
+	prepareScanSession  func(context.Context, *store.WechatAccount, string, bool) error
+	renewNativeSession  func(context.Context, *store.WechatAccount, string, time.Duration, time.Duration, bool) (bool, error)
+	qinglong            *qingLongClient
+	auth                *auth.Store
+	notifier            *offlineNotifier
+	circuit             *circuitBreaker
+	appIDs              *appIDPolicy
+	dynamicAppIDs       *dynamicAppIDDeny
+	pacer               *accountPacer
+	codeBurst           *codeBurstLimiter
 	h5PreferNonAppstore atomic.Bool
 
 	mu                     sync.Mutex
@@ -165,22 +165,24 @@ type App struct {
 	quickSessions          map[string]quickLoginSession
 	rejectedAccountDevices map[int64]map[string]struct{}
 	fleetDemoted           map[int64]fleetPenalty
-	refreshLocksMu    sync.Mutex
-	refreshLocks      map[int64]chan struct{}
-	loginMu           sync.Mutex
-	loginAttempts     map[string]loginAttempt
-	proxyMu           sync.Mutex
-	proxyLeases       map[int64]accountProxyLease
-	proxyLeaseLocksMu sync.Mutex
-	proxyLeaseLocks   map[int64]chan struct{}
-	keepAliveRetryMu  sync.Mutex
-	keepAliveRetryAt  map[int64]time.Time
-	panelSyncMu       sync.Mutex
-	accountLinkMu     sync.Mutex
-	serverLocMu       sync.Mutex
-	serverLoc         *proxyLocation
-	serverLocAt       time.Time
-	serverLocEndpoint string
+	refreshLocksMu         sync.Mutex
+	refreshLocks           map[int64]chan struct{}
+	loginMu                sync.Mutex
+	loginAttempts          map[string]loginAttempt
+	proxyMu                sync.Mutex
+	proxyLeases            map[int64]accountProxyLease
+	proxyLeaseLocksMu      sync.Mutex
+	proxyLeaseLocks        map[int64]chan struct{}
+	keepAliveRetryMu       sync.Mutex
+	keepAliveRetryAt       map[int64]time.Time
+	renewalFailMu          sync.Mutex
+	renewalFailSince       map[int64]time.Time
+	panelSyncMu            sync.Mutex
+	accountLinkMu          sync.Mutex
+	serverLocMu            sync.Mutex
+	serverLoc              *proxyLocation
+	serverLocAt            time.Time
+	serverLocEndpoint      string
 
 	keepAliveCancel   context.CancelFunc
 	keepAliveDone     chan struct{}
@@ -395,6 +397,7 @@ func NewApp(cfg Config) (*App, error) {
 		proxyLeases:        map[int64]accountProxyLease{},
 		proxyLeaseLocks:    map[int64]chan struct{}{},
 		keepAliveRetryAt:   map[int64]time.Time{},
+		renewalFailSince:   map[int64]time.Time{},
 	}
 	app.h5PreferNonAppstore.Store(h5PreferNonAppstore)
 	// tuning.json changes the login budget and the fresh-session guard of the
@@ -950,6 +953,7 @@ func (a *App) handleAccountsRoot(w http.ResponseWriter, r *http.Request) {
 			// Never attribute the primary's warning to the entire group.
 			if !includeMembers && fleetPrimaryOf(acc) > 0 {
 				pub.ProtocolHealth = ""
+				pub.RenewalHealth = ""
 			}
 			out = append(out, pub)
 		}
@@ -1630,6 +1634,9 @@ func (a *App) enrichAccountPublic(acc *store.WechatAccount) store.AccountPublic 
 	if !acc.SessionOnly() {
 		pub.ProtocolHealth = a.circuit.protocolHealth(acc.ID)
 	}
+	if _, failing := a.renewalFailureSince(acc.ID); failing {
+		pub.RenewalHealth = "failing"
+	}
 	if pub.ScanProduct != "appstore" && pub.ScanProduct != "gameassist" {
 		return pub
 	}
@@ -1859,6 +1866,7 @@ func (a *App) storeFromScan(ctx context.Context, loginBuffer string, creds proto
 		// A new authorization starts with a clean breaker.
 		a.circuit.forget(acc.ID)
 		a.notifier.forget(acc.ID)
+		a.clearRenewalFailure(acc.ID)
 		a.clearFleetMemberPenalty(acc.ID)
 		a.events.Emit("account.scanned", eventlog.ForAccount(acc))
 	}

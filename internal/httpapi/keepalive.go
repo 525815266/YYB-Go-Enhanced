@@ -19,6 +19,7 @@ import (
 const (
 	keepAliveRetryBackoff        = 5 * time.Minute
 	keepAliveExpiredRetryBackoff = 15 * time.Minute
+	renewalFailureNotifyAfter    = 30 * time.Minute
 	nativeKeepAliveInterval      = 18 * time.Hour
 	nativeKeepAlivePSKAhead      = 24 * time.Hour
 	nativeKeepAliveBackoff       = 30 * time.Minute
@@ -146,8 +147,15 @@ accountsLoop:
 				}
 				if status == "expired" || status == store.StatusSessionOnly {
 					a.clearKeepAliveRetry(acc.ID)
+					a.clearRenewalFailure(acc.ID)
 				} else {
 					now := time.Now()
+					if since := a.noteRenewalFailure(acc.ID, now); now.Sub(since) >= renewalFailureNotifyAfter {
+						// A silently failing renewal is the #222 path where the
+						// panel keeps showing alive while every key rotation is
+						// refused. Remind once per authorization generation.
+						a.notifyOffline(acc, renewalFailingStatus, err)
+					}
 					a.setKeepAliveRetry(acc.ID, now.Add(keepAliveFailureBackoff(protocol.CredentialsFromMap(acc.Credentials), now)))
 				}
 				if ctx.Err() == nil {
@@ -162,9 +170,11 @@ accountsLoop:
 				} else {
 					a.clearKeepAliveRetry(acc.ID)
 				}
+				a.clearRenewalFailure(acc.ID)
 				return
 			}
 			a.clearKeepAliveRetry(acc.ID)
+			a.clearRenewalFailure(acc.ID)
 			a.events.Emit("keepalive.renewed", eventlog.ForAccount(acc))
 			log.Printf("keepalive: account id=%d credentials renewed", acc.ID)
 		}(acc)
@@ -288,6 +298,31 @@ func (a *App) clearKeepAliveRetry(accountID int64) {
 	a.keepAliveRetryMu.Lock()
 	delete(a.keepAliveRetryAt, accountID)
 	a.keepAliveRetryMu.Unlock()
+}
+
+// noteRenewalFailure stamps the first failure of the background renewal loop;
+// later failures keep that timestamp so the reminder measures the whole outage.
+func (a *App) noteRenewalFailure(accountID int64, now time.Time) time.Time {
+	a.renewalFailMu.Lock()
+	defer a.renewalFailMu.Unlock()
+	if since, ok := a.renewalFailSince[accountID]; ok {
+		return since
+	}
+	a.renewalFailSince[accountID] = now
+	return now
+}
+
+func (a *App) clearRenewalFailure(accountID int64) {
+	a.renewalFailMu.Lock()
+	defer a.renewalFailMu.Unlock()
+	delete(a.renewalFailSince, accountID)
+}
+
+func (a *App) renewalFailureSince(accountID int64) (time.Time, bool) {
+	a.renewalFailMu.Lock()
+	defer a.renewalFailMu.Unlock()
+	since, ok := a.renewalFailSince[accountID]
+	return since, ok
 }
 
 func keepAliveFailureBackoff(creds protocol.LoginBufferCredentials, now time.Time) time.Duration {
@@ -501,6 +536,7 @@ func (a *App) setAccountStatus(ctx context.Context, accountID int64, status stri
 		_ = a.db.InvalidateAccountSessions(ctx, accountID)
 		a.invalidateProxyLease(accountID)
 		a.clearKeepAliveRetry(accountID)
+		a.clearRenewalFailure(accountID)
 		a.circuit.forget(accountID)
 		if acc, err := a.db.GetAccount(ctx, accountID); err == nil && acc != nil {
 			if guid, _ := acc.Credentials["device_guid"].(string); guid != "" {

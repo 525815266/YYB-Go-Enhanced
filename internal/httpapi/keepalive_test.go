@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
+	"yyb_go/internal/eventlog"
 	"yyb_go/internal/protocol"
 	"yyb_go/internal/qbbrowser"
 	"yyb_go/internal/store"
@@ -533,4 +535,89 @@ func insertKeepAliveTestAccount(t *testing.T, app *App, openID string, expiresAt
 		t.Fatalf("UpsertAccount() error = %v", err)
 	}
 	return acc
+}
+
+func mustKeepAliveAccount(t *testing.T, app *App, id int64) *store.WechatAccount {
+	t.Helper()
+	acc, err := app.db.GetAccount(context.Background(), id)
+	if err != nil {
+		t.Fatalf("GetAccount(%d) error = %v", id, err)
+	}
+	return acc
+}
+
+func TestSustainedRenewalFailureNotifiesOnce(t *testing.T) {
+	app := newKeepAliveTestApp(t)
+	defer app.Close()
+	ctx := context.Background()
+	acc := insertKeepAliveTestAccount(t, app, "openid-renewal-notify", time.Now().Add(-time.Minute))
+	app.cfg.NotifyChannel, app.cfg.NotifyToken = "pushplus", "PP_OPERATOR_TOKEN"
+	notices := captureNotices(app)
+	app.refreshCredentials = func(context.Context, protocol.LoginBufferCredentials) (protocol.LoginBufferCredentials, error) {
+		return protocol.LoginBufferCredentials{}, errors.New("renewal transport failed")
+	}
+	base := time.Now().Add(-renewalFailureNotifyAfter - time.Minute)
+	if since := app.noteRenewalFailure(acc.ID, base); !since.Equal(base) {
+		t.Fatalf("noteRenewalFailure() = %v, want %v", since, base)
+	}
+	app.refreshDueAccountsAt(ctx, base.Add(renewalFailureNotifyAfter+time.Minute))
+	sent := notices()
+	if len(sent) != 1 || sent[0].title != "YYB Go 后台续期异常" {
+		t.Fatalf("sustained failure notices = %#v, want one renewal warning", sent)
+	}
+	// 同一授权代次的后续失败不重复推送；只有重新扫码才重置提醒。
+	app.refreshDueAccountsAt(ctx, base.Add(renewalFailureNotifyAfter+30*time.Minute))
+	if sent = notices(); len(sent) != 1 {
+		t.Fatalf("repeat notices = %d, want 1", len(sent))
+	}
+}
+
+func TestRenewalFailureShowsOnPanelAndClearsOnSuccess(t *testing.T) {
+	app := newKeepAliveTestApp(t)
+	defer app.Close()
+	ctx := context.Background()
+	acc := insertKeepAliveTestAccount(t, app, "openid-renewal-health", time.Now().Add(-time.Minute))
+	notices := captureNotices(app)
+	app.refreshCredentials = func(context.Context, protocol.LoginBufferCredentials) (protocol.LoginBufferCredentials, error) {
+		return protocol.LoginBufferCredentials{}, errors.New("renewal transport failed")
+	}
+	app.refreshDueAccountsAt(ctx, time.Now())
+	if pub := app.enrichAccountPublic(mustKeepAliveAccount(t, app, acc.ID)); pub.RenewalHealth != "failing" {
+		t.Fatalf("renewal health after failure = %q, want failing", pub.RenewalHealth)
+	}
+	if sent := notices(); len(sent) != 0 {
+		t.Fatalf("first failure notices = %d, want 0", len(sent))
+	}
+	app.clearKeepAliveRetry(acc.ID)
+	app.refreshCredentials = func(_ context.Context, creds protocol.LoginBufferCredentials) (protocol.LoginBufferCredentials, error) {
+		creds.AccessToken = "access-new"
+		creds.ExpiresAt = time.Now().Add(2 * time.Hour).Unix()
+		creds.ExpiresIn = 7200
+		return creds, nil
+	}
+	app.refreshDueAccountsAt(ctx, time.Now())
+	saved := mustKeepAliveAccount(t, app, acc.ID)
+	if pub := app.enrichAccountPublic(saved); pub.RenewalHealth != "" {
+		t.Fatalf("renewal health after recovery = %q, want empty", pub.RenewalHealth)
+	}
+	if accountStatus(saved) != "alive" {
+		t.Fatalf("status after recovery = %q, want alive", accountStatus(saved))
+	}
+}
+
+func TestRenewalFailureNoticeMessage(t *testing.T) {
+	acc := &store.WechatAccount{ID: 7, Credentials: map[string]any{"provider": "pcmgr"}}
+	title, content := offlineMessage(acc, renewalFailingStatus, []eventlog.Rejection{{Stage: "pcmgr_key_renewal", Code: 42}}, time.Unix(0, 0).UTC())
+	if title != "YYB Go 后台续期异常" {
+		t.Fatalf("title = %q", title)
+	}
+	if !strings.Contains(content, "后台凭据续期连续失败") || !strings.Contains(content, "尚不能判定授权失效") {
+		t.Fatalf("content = %q", content)
+	}
+	if !strings.Contains(content, "pcmgr_key_renewal 42") {
+		t.Fatalf("content omits diagnostics: %q", content)
+	}
+	if strings.Contains(content, "请打开 YYB Go 控制台重新扫码。") {
+		t.Fatalf("renewal warning must not claim the authorization died: %q", content)
+	}
 }

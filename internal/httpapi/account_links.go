@@ -932,6 +932,7 @@ func (a *App) confirmAccountLinkQR(w http.ResponseWriter, r *http.Request, token
 		a.clearKeepAliveRetry(acc.ID)
 		a.circuit.forget(acc.ID)
 		a.notifier.forget(acc.ID)
+		a.clearRenewalFailure(acc.ID)
 		a.events.Emit("account.scanned", eventlog.ForAccount(acc))
 		dropAfterConfirm = true
 		if err := a.activateScannedAccount(r.Context(), acc); err != nil {
