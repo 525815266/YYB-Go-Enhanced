@@ -25,15 +25,65 @@ import (
 func TestBuildAppstoreQimeiProfileDeterministic(t *testing.T) {
 	a := "3fe3a92a0f5c32debd8dc2f8df1c2192"
 	b := "11111111222222223333333344444444"
-	pa1, pa2 := buildAppstoreQimeiProfile(a), buildAppstoreQimeiProfile(a)
+	// header 字段 2 以毫秒时间戳开头；跨毫秒的两次调用只在这一点上不同。
+	stable := func(guid string) []byte {
+		profile := buildAppstoreQimeiProfile(guid)
+		fields, err := qimeiParseFields(profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		headerField, ok := qimeiFieldByNum(fields, 1)
+		if !ok {
+			t.Fatal("profile missing header field")
+		}
+		header, err := qimeiParseFields(headerField.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		timestamp, ok := qimeiFieldByNum(header, 2)
+		if !ok || timestamp.Wire != 2 || len(timestamp.Bytes) < 13 {
+			t.Fatalf("header field 2 = %+v", timestamp)
+		}
+		// 毫秒时间戳为 13 位十进制，其后是按 guid 确定性生成的随机后缀。
+		for _, c := range timestamp.Bytes[:13] {
+			if c < '0' || c > '9' {
+				t.Fatalf("header field 2 = %q, want <millis><suffix>", timestamp.Bytes)
+			}
+		}
+		timestamp.Bytes = append([]byte("0000000000000"), timestamp.Bytes[13:]...)
+		headerField.Bytes = nil
+		for _, f := range header {
+			if f.Num == 2 {
+				f = timestamp
+			}
+			if f.Wire == 0 {
+				headerField.Bytes = qimeiAppendFieldVarint(headerField.Bytes, f.Num, f.Varint)
+			} else {
+				headerField.Bytes = qimeiAppendFieldString(headerField.Bytes, f.Num, string(f.Bytes))
+			}
+		}
+		var stable []byte
+		for _, f := range fields {
+			if f.Num == 1 {
+				f = headerField
+			}
+			if f.Wire == 0 {
+				stable = qimeiAppendFieldVarint(stable, f.Num, f.Varint)
+			} else {
+				stable = qimeiAppendFieldString(stable, f.Num, string(f.Bytes))
+			}
+		}
+		return stable
+	}
+	pa1, pa2 := stable(a), stable(a)
 	if !bytes.Equal(pa1, pa2) {
 		t.Fatal("同一 guid 的画像应逐字节一致（服务端按 guid 落库）")
 	}
-	if bytes.Equal(pa1, buildAppstoreQimeiProfile(b)) {
+	if bytes.Equal(pa1, stable(b)) {
 		t.Fatal("不同 guid 的画像不应相同")
 	}
 	// 画像大小应与真实样本同一量级（真实样本 2046 字节）。
-	if n := len(pa1); n < 1200 || n > 3000 {
+	if n := len(buildAppstoreQimeiProfile(a)); n < 1200 || n > 3000 {
 		t.Fatalf("画像大小异常: %d", n)
 	}
 }
