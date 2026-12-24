@@ -89,13 +89,27 @@ func (n *offlineNotifier) claim(key noticeKey, scannedAt int64) *noticeDelivery 
 }
 
 func (n *offlineNotifier) forget(accountID int64) {
+	n.forgetKinds(accountID, noticeOffline, noticeProtocol, noticeRenewal)
+}
+
+// Recovery of one signal must not re-arm unrelated notices. A zero account
+// ID is used only when resetting the global circuit policy.
+func (n *offlineNotifier) forgetKinds(accountID int64, kinds ...noticeKind) {
 	if n == nil {
 		return
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	for _, kind := range []noticeKind{noticeOffline, noticeProtocol, noticeRenewal} {
-		delete(n.notified, noticeKey{accountID, kind})
+	for _, kind := range kinds {
+		if accountID != 0 {
+			delete(n.notified, noticeKey{accountID, kind})
+			continue
+		}
+		for key := range n.notified {
+			if key.kind == kind {
+				delete(n.notified, key)
+			}
+		}
 	}
 }
 

@@ -29,9 +29,11 @@
   function health(account) {
     if (account.status === 'expired') return {tone: 'expired', text: '已失效', bucket: 'expired'};
     if (account.status === 'session_only') return {tone: 'warn', text: '需补授权', bucket: 'pending'};
-    if (account.renewal_health === 'failing') return {tone: 'warn', text: '续期异常', bucket: 'pending', tip: '后台凭据续期失败，自动重试中；持续超过30分钟会推送提醒'};
-    if (account.protocol_health === 'degraded') return {tone: 'warn', text: '协议异常', bucket: 'pending', tip: '小程序取码连续被拒，已暂停请求，不代表授权失效'};
-    if (account.protocol_health === 'unverified') return {tone: 'warn', text: '待验证', bucket: 'pending', tip: '冷却已结束，等待下次小程序取码确认'};
+    const warnings = [];
+    if (account.renewal_health === 'failing') warnings.push(['续期异常', '后台凭据续期失败，持续 30 分钟后按通知设置提醒']);
+    if (account.protocol_health === 'degraded') warnings.push(['协议异常', '小程序取码连续被拒，已暂停请求，不代表授权失效']);
+    if (account.protocol_health === 'unverified') warnings.push(['待验证', '冷却已结束，等待下次小程序取码确认']);
+    if (warnings.length) return {tone: 'warn', bucket: 'pending', text: warnings.map(w => w[0]).join(' · '), tip: warnings.map(w => w[1]).join('；')};
     const bucket = account.status === 'alive' ? 'alive' : 'pending';
     if (account.rescan_recommended) return {tone: 'warn', text: '建议重扫', bucket};
     return {tone: bucket === 'alive' ? 'alive' : 'unknown', text: statusText(account.status), bucket};

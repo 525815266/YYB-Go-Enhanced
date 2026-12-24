@@ -175,6 +175,7 @@ type App struct {
 	proxyLeaseLocks        map[int64]chan struct{}
 	keepAliveRetryMu       sync.Mutex
 	keepAliveRetryAt       map[int64]time.Time
+	circuitOutcomeMu       sync.Mutex
 	renewalFailMu          sync.Mutex
 	renewalFailSince       map[int64]time.Time
 	panelSyncMu            sync.Mutex
@@ -942,20 +943,9 @@ func (a *App) handleAccountsRoot(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		accounts, includeMembers, ok := accountListForRequest(w, r, accounts)
+		out, ok := a.accountListForRequest(w, r, accounts)
 		if !ok {
 			return
-		}
-		out := make([]store.AccountPublic, 0, len(accounts))
-		for _, acc := range accounts {
-			pub := a.enrichAccountPublic(acc)
-			// The representative's status can come from a different member.
-			// Never attribute the primary's warning to the entire group.
-			if !includeMembers && fleetPrimaryOf(acc) > 0 {
-				pub.ProtocolHealth = ""
-				pub.RenewalHealth = ""
-			}
-			out = append(out, pub)
 		}
 		writeJSON(w, http.StatusOK, out)
 	case http.MethodDelete:
@@ -1623,6 +1613,16 @@ func (a *App) resyncAll(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func (a *App) channelHealth(acc *store.WechatAccount) (protocolHealth, renewalHealth string) {
+	if accountStatus(acc) == "expired" || acc.SessionOnly() {
+		return "", ""
+	}
+	if _, failing := a.renewalFailureSince(acc.ID); failing {
+		renewalHealth = "failing"
+	}
+	return a.circuit.protocolHealth(acc.ID), renewalHealth
+}
+
 func (a *App) enrichAccountPublic(acc *store.WechatAccount) store.AccountPublic {
 	if acc == nil {
 		return store.AccountPublic{}
@@ -1631,12 +1631,7 @@ func (a *App) enrichAccountPublic(acc *store.WechatAccount) store.AccountPublic 
 	if pub.Status != nil && *pub.Status == "expired" {
 		return pub
 	}
-	if !acc.SessionOnly() {
-		pub.ProtocolHealth = a.circuit.protocolHealth(acc.ID)
-	}
-	if _, failing := a.renewalFailureSince(acc.ID); failing {
-		pub.RenewalHealth = "failing"
-	}
+	pub.ProtocolHealth, pub.RenewalHealth = a.channelHealth(acc)
 	if pub.ScanProduct != "appstore" && pub.ScanProduct != "gameassist" {
 		return pub
 	}
@@ -1861,9 +1856,9 @@ func (a *App) storeFromScan(ctx context.Context, loginBuffer string, creds proto
 		}
 		if len(scanOnly) > 0 && scanOnly[0] {
 			a.invalidateProxyLease(acc.ID)
-			a.clearKeepAliveRetry(acc.ID)
 		}
-		// A new authorization starts with a clean breaker.
+		// A new authorization inherits neither cooldown nor renewal backoff.
+		a.clearKeepAliveRetry(acc.ID)
 		a.circuit.forget(acc.ID)
 		a.notifier.forget(acc.ID)
 		a.clearRenewalFailure(acc.ID)
@@ -1971,35 +1966,49 @@ func (a *App) invokeWXApp(ctx context.Context, acc *store.WechatAccount, appID s
 		}
 		return nil, fmt.Errorf("resolve account proxy: %w", err)
 	}
-	result, callErr := call(ctx, acc, appID, payload, proxyValue, fallbackDirect)
-	if protocol.IsTimeoutError(callErr) && timeoutFailureStage(callErr) == "" {
-		callErr = &protocol.TimeoutStageError{Stage: "request_budget", Err: callErr}
+	// Use only the last upstream attempt for health. The error returned to the
+	// caller can also contain an earlier ticket rejection or a local failure.
+	var lastErr error
+	var currentAttempt bool
+	attempt := func(used *store.WechatAccount) (map[string]any, error) {
+		currentAttempt = false
+		result, err := call(ctx, used, appID, payload, proxyValue, fallbackDirect)
+		if protocol.IsTimeoutError(err) && timeoutFailureStage(err) == "" {
+			err = &protocol.TimeoutStageError{Stage: "request_budget", Err: err}
+		}
+		if errors.Is(err, store.ErrAccountAuthorizationChanged) || errors.Is(err, store.ErrSessionChanged) {
+			return nil, store.ErrAccountAuthorizationChanged
+		}
+		// No snapshot read is necessary on an ordinary success with no history.
+		if err == nil && !(circuitEnabled && a.circuit.tracksResult(used.ID, appID, op)) &&
+			!(op == eventlog.OpGetCode && a.dynamicAppIDs.hasHistory(appID)) {
+			return result, nil
+		}
+		current, snapshotErr := a.db.GetAccount(ctx, used.ID)
+		if snapshotErr == nil && !current.SameAuthorization(used) {
+			return nil, store.ErrAccountAuthorizationChanged
+		}
+		lastErr, currentAttempt = err, snapshotErr == nil
+		return result, err
 	}
-	// Include a successful final result after local recovery, but never let a
-	// late result from an earlier scan clear the replacement's circuit.
 	defer func() {
-		if errOut == nil && circuitEnabled && a.circuit.tracksResult(acc.ID, appID, op) {
-			if current, err := a.db.GetAccount(ctx, acc.ID); err == nil && current.SameAuthorization(acc) {
-				a.recordCircuitOutcome(ctx, acc, appID, op, nil)
+		if !currentAttempt || errors.Is(errOut, store.ErrAccountAuthorizationChanged) {
+			return
+		}
+		if op == eventlog.OpGetCode {
+			if lastErr == nil {
+				a.dynamicAppIDs.recordSuccess(appID)
+			} else {
+				a.learnDeniedAppID(acc, appID, lastErr)
 			}
 		}
-	}()
-	if callErr == nil {
-		// This mini-program request succeeded; forget earlier empty outcomes.
-		if op == eventlog.OpGetCode {
-			a.dynamicAppIDs.recordSuccess(appID)
+		if circuitEnabled {
+			a.recordCircuitOutcome(ctx, acc, appID, op, lastErr)
 		}
-		return result, nil
-	}
-	if op == eventlog.OpGetCode {
-		a.learnDeniedAppID(acc, appID, callErr)
-	}
-	current, snapshotErr := a.db.GetAccount(ctx, acc.ID)
-	if errors.Is(callErr, store.ErrAccountAuthorizationChanged) || errors.Is(callErr, store.ErrSessionChanged) || snapshotErr == nil && !current.SameAuthorization(acc) {
-		return nil, store.ErrAccountAuthorizationChanged
-	}
-	if snapshotErr == nil && circuitEnabled {
-		a.recordCircuitOutcome(ctx, acc, appID, op, callErr)
+	}()
+	result, callErr := attempt(acc)
+	if callErr == nil || errors.Is(callErr, store.ErrAccountAuthorizationChanged) {
+		return result, callErr
 	}
 	if op == eventlog.OpH5Code && protocol.IsNativeOnlyAccount(acc) {
 		// An H5 failure is not an account health check. Leave the native
@@ -2077,7 +2086,7 @@ func (a *App) invokeWXApp(ctx context.Context, acc *store.WechatAccount, appID s
 			}
 			fresh := *acc
 			fresh.LoginBuffer = buffer
-			result, retryErr := call(ctx, &fresh, appID, payload, proxyValue, fallbackDirect)
+			result, retryErr := attempt(&fresh)
 			if retryErr != nil {
 				return nil, errors.Join(callErr, fmt.Errorf("retry with fresh login buffer: %w", retryErr))
 			}
@@ -2118,7 +2127,7 @@ func (a *App) invokeWXApp(ctx context.Context, acc *store.WechatAccount, appID s
 		if bufferErr == nil {
 			fresh := *acc
 			fresh.LoginBuffer = buffer
-			result, retryErr := call(ctx, &fresh, appID, payload, proxyValue, fallbackDirect)
+			result, retryErr := attempt(&fresh)
 			if retryErr != nil {
 				return nil, errors.Join(callErr, fmt.Errorf("retry with fresh login buffer: %w", retryErr))
 			}
@@ -2159,10 +2168,14 @@ func (a *App) invokeWXApp(ctx context.Context, acc *store.WechatAccount, appID s
 		return nil, errors.Join(callErr, fmt.Errorf("refresh account credentials: %w", refreshErr))
 	}
 	fresh, err := a.db.GetAccount(ctx, acc.ID)
-	if err == nil && fresh != nil {
-		acc = fresh
+	if err != nil {
+		return nil, fmt.Errorf("read refreshed account: %w", err)
 	}
-	return call(ctx, acc, appID, payload, proxyValue, fallbackDirect)
+	if fresh == nil || fresh.OpenID != acc.OpenID {
+		return nil, store.ErrAccountAuthorizationChanged
+	}
+	acc = fresh
+	return attempt(acc)
 }
 
 // A combined refusal is not a bare -14 for retry/expiry decisions. Count the
@@ -2203,13 +2216,20 @@ func (a *App) recordCircuitOutcome(ctx context.Context, acc *store.WechatAccount
 	case countsTowardSession(op) && errors.As(callErr, &loginRejected) && loginRejected.Stage == "jslogin_business" && (loginRejected.Code == -12030 || loginRejected.Code == -13000):
 		outcome = circuitRiskReject
 	}
-	if scope := a.circuit.record(acc.ID, appID, op, outcome); scope != "" {
+	// Keep recovery and the corresponding notification claim in breaker order.
+	// Delivery itself is asynchronous and never holds this lock.
+	a.circuitOutcomeMu.Lock()
+	scope := a.circuit.record(acc.ID, appID, op, outcome)
+	if outcome == circuitOK && countsTowardSession(op) {
+		a.notifier.forgetKinds(acc.ID, noticeProtocol)
+	} else if scope == "session" && !acc.SessionOnly() {
+		a.notifyOffline(acc, protocolWarning, callErr)
+	}
+	a.circuitOutcomeMu.Unlock()
+	if scope != "" {
 		fields := eventlog.ForAccount(acc).WithTarget(appID, op, "")
 		fields.Rejections = []eventlog.Rejection{{Stage: "circuit_" + scope}}
 		a.events.Emit("protocol.circuit_open", fields)
-		if scope == "session" && !acc.SessionOnly() {
-			a.notifyOffline(acc, protocolWarning, callErr)
-		}
 		log.Printf("protocol: account id=%d %s circuit opened to stop repeating a rejected request", acc.ID, scope)
 	}
 }

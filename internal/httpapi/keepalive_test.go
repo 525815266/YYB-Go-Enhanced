@@ -565,10 +565,75 @@ func TestSustainedRenewalFailureNotifiesOnce(t *testing.T) {
 	if len(sent) != 1 || sent[0].title != "YYB Go 后台续期异常" {
 		t.Fatalf("sustained failure notices = %#v, want one renewal warning", sent)
 	}
-	// 同一授权代次的后续失败不重复推送；只有重新扫码才重置提醒。
+	// 同一轮故障的后续失败不重复推送。
 	app.refreshDueAccountsAt(ctx, base.Add(renewalFailureNotifyAfter+30*time.Minute))
 	if sent = notices(); len(sent) != 1 {
 		t.Fatalf("repeat notices = %d, want 1", len(sent))
+	}
+	fail := app.refreshCredentials
+	app.refreshCredentials = func(_ context.Context, c protocol.LoginBufferCredentials) (protocol.LoginBufferCredentials, error) {
+		return c, nil
+	}
+	app.clearKeepAliveRetry(acc.ID)
+	app.refreshDueAccountsAt(ctx, time.Now())
+	if _, failing := app.renewalFailureSince(acc.ID); !failing {
+		t.Error("an unchanged response cleared the failure")
+	}
+	app.refreshCredentials = func(_ context.Context, c protocol.LoginBufferCredentials) (protocol.LoginBufferCredentials, error) {
+		c.AccessToken = "rotated"
+		return c, nil
+	}
+	app.fetchLoginBuffer = func(context.Context, protocol.LoginBufferCredentials) (string, error) {
+		return "", errors.New("ticket unavailable")
+	}
+	if _, renewed, err := app.refreshAccount(ctx, acc, true); !renewed || err == nil {
+		t.Fatal("expected renewed credentials and separate ticket failure")
+	}
+	if _, failing := app.renewalFailureSince(acc.ID); failing {
+		t.Error("persisted manual renewal did not clear the failure")
+	}
+	app.refreshCredentials = fail
+	app.clearKeepAliveRetry(acc.ID)
+	app.noteRenewalFailure(acc.ID, base)
+	app.refreshDueAccountsAt(ctx, time.Now())
+	if len(notices()) != 2 {
+		t.Fatal("missing second outage alert")
+	}
+}
+
+func TestNewScanClearsRenewalBackoff(t *testing.T) {
+	app := newKeepAliveTestApp(t)
+	defer app.Close()
+	ctx := context.Background()
+	now := time.Now()
+	acc := insertKeepAliveTestAccount(t, app, "rescan-backoff", now.Add(-time.Minute))
+	app.setKeepAliveRetry(acc.ID, now.Add(keepAliveExpiredRetryBackoff))
+	app.noteRenewalFailure(acc.ID, now)
+	creds := protocol.CredentialsFromMap(acc.Credentials)
+	creds.AccessToken = "rescanned"
+	if _, err := app.storeFromScan(ctx, "new", creds, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, failing := app.renewalFailureSince(acc.ID); failing || app.keepAliveInBackoff(acc.ID, now) {
+		t.Fatal("new scan inherited old renewal outage or retry delay")
+	}
+}
+
+func TestDiscardedRefreshDoesNotWarnNewScan(t *testing.T) {
+	app := newKeepAliveTestApp(t)
+	defer app.Close()
+	ctx := context.Background()
+	acc := insertKeepAliveTestAccount(t, app, "concurrent-renewal", time.Now().Add(-time.Minute))
+	app.refreshCredentials = func(_ context.Context, c protocol.LoginBufferCredentials) (protocol.LoginBufferCredentials, error) {
+		c.AccessToken = "new-scan"
+		if err := app.db.SetAccountCredential(ctx, acc.ID, "new", c.ToMap()); err != nil {
+			t.Error(err)
+		}
+		return c, errors.New("failure from old scan")
+	}
+	app.refreshDueAccountsAt(ctx, time.Now())
+	if _, failing := app.renewalFailureSince(acc.ID); failing {
+		t.Fatal("discarded refresh marked new authorization failing")
 	}
 }
 

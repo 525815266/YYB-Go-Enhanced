@@ -74,14 +74,13 @@ func (a *App) handleIntegrationAccounts(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	accounts, _, ok := accountListForRequest(w, r, accounts)
+	list, ok := a.accountListForRequest(w, r, accounts)
 	if !ok {
 		return
 	}
-	out := make([]map[string]any, 0, len(accounts))
-	for _, account := range accounts {
-		public := account.Public()
-		out = append(out, map[string]any{
+	out := make([]map[string]any, 0, len(list))
+	for _, public := range list {
+		item := map[string]any{
 			"id": public.ID, "display_name": firstNonEmpty(deref(public.Remark), deref(public.Nickname), deref(public.Alias), "账号"),
 			"remark": deref(public.Remark), "status": deref(public.Status), "openid_masked": maskIntegrationValue(public.OpenID),
 			// Scan channel the account was onboarded on (appstore/pcmgr/
@@ -89,7 +88,17 @@ func (a *App) handleIntegrationAccounts(w http.ResponseWriter, r *http.Request) 
 			// only to report or balance across channels.
 			"scan_product": public.ScanProduct,
 			"updated_at":   public.UpdatedAt,
-		})
+		}
+		if public.ProtocolHealth != "" {
+			item["protocol_health"] = public.ProtocolHealth
+		}
+		if public.RenewalHealth != "" {
+			item["renewal_health"] = public.RenewalHealth
+		}
+		if len(public.FleetWarnings) != 0 {
+			item["fleet_warnings"] = public.FleetWarnings
+		}
+		out = append(out, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out, "count": len(out)})
 }

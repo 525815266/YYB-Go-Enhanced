@@ -211,7 +211,7 @@ func newOpenAPISpec() map[string]any {
 				"get": openAPIOperation(
 					[]string{"accounts"},
 					"获取账号列表",
-					[]map[string]any{queryStringParam("include_members", "默认 false，每组返回可调用的主账号 ID，status 汇总组内最佳状态。true 返回全部渠道及各自真实状态，仅供管理；子 ID 不可直接调用协议。", false)},
+					[]map[string]any{queryStringParam("include_members", "默认 false，每组返回可调用的主账号 ID，status 汇总组内最佳状态，fleet_warnings 仅列有告警的可见成员。true 按渠道返回各自的状态和告警，仅供管理；子 ID 不可直接调用协议。", false)},
 					nil,
 					defaulted(map[string]any{
 						"200": jsonResponse("可见账号列表；按已保存状态选择组内可用授权，全部失效时仍保留一条状态记录。返回真实账号 ID，fleet_primary_id 指向原主账号；读取不发起上游刷新或取码。", arraySchema(refSchema("AccountPublic"))),
@@ -586,6 +586,12 @@ func newOpenAPISpec() map[string]any {
 				"QuickLoginConfirmRequest": objectSchema([]string{"redirect_url"}, map[string]any{
 					"redirect_url": map[string]any{"type": "string", "format": "uri"},
 				}),
+				"FleetWarning": objectSchema([]string{"id", "scan_product"}, map[string]any{
+					"id":              int64Schema(),
+					"scan_product":    map[string]any{"type": "string", "description": "出现告警的渠道，不表示整组失效。"},
+					"protocol_health": map[string]any{"type": "string", "enum": []string{"degraded", "unverified"}},
+					"renewal_health":  map[string]any{"type": "string", "enum": []string{"failing"}},
+				}),
 				"AccountPublic": objectSchema([]string{"id", "openid", "created_at", "updated_at"}, map[string]any{
 					"scan_product":              map[string]any{"type": "string", "enum": []string{"appstore", "pcmgr", "gameassist", "ldplayer", "qbbrowser"}, "description": "账号原扫码渠道。"},
 					"id":                        int64Schema(),
@@ -597,7 +603,8 @@ func newOpenAPISpec() map[string]any {
 					"avatar":                    nullableStringSchema("本地头像路径或远程头像 URL。"),
 					"status":                    nullableStringSchema("alive / unknown / expired；session_only 表示授权拒绝、仅允许已有缓存会话，需重新扫码。"),
 					"protocol_health":           map[string]any{"type": "string", "enum": []string{"degraded", "unverified"}, "description": "本渠道小程序会话熔断：degraded 协议异常，unverified 冷却结束待取码确认。省略表示当前无告警，不代表授权有效。"},
-					"renewal_health":            map[string]any{"type": "string", "enum": []string{"failing"}, "description": "后台凭据续期失败且尚未恢复：failing 表示自动重试中。省略表示最近一次后台续期正常或尚未到续期时间，不代表授权有效。"},
+					"renewal_health":            map[string]any{"type": "string", "enum": []string{"failing"}, "description": "本渠道后台凭据续期失败且尚未恢复。省略不代表授权有效。"},
+					"fleet_warnings":            arraySchema(refSchema("FleetWarning")),
 					"refresh_token_observed_at": nullableInt64Schema(),
 					"rescan_recommended":        map[string]any{"type": "boolean", "description": "授权被拒绝或 refresh token 已连续使用约 25 天，建议重新扫码。"},
 					"last_checked_at":           nullableInt64Schema(),

@@ -552,6 +552,17 @@ func (d *dynamicAppIDDeny) recordStrike(appID string, accountID int64) bool {
 	return d.persistLocked()
 }
 
+func (d *dynamicAppIDDeny) hasHistory(appID string) bool {
+	if d == nil {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	key := normalizeAppID(appID)
+	_, denied := d.denied[key]
+	return denied || d.strikes[key] != nil
+}
+
 // recordSuccess forgets strikes for an AppID that did return a code, so one
 // bursted account cannot deny a healthy AppID the other accounts still use.
 func (d *dynamicAppIDDeny) recordSuccess(appID string) {

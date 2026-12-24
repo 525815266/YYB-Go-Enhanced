@@ -47,11 +47,14 @@ func (a *App) handleCircuitSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		// Reset cooldowns on any policy change. Re-enabling starts clean; the
 		// disabled interval must not accumulate failures for a later lockout.
+		a.circuitOutcomeMu.Lock()
 		if global {
 			a.circuit.reset()
 		} else {
 			a.circuit.forget(accountID)
 		}
+		a.notifier.forgetKinds(accountID, noticeProtocol)
+		a.circuitOutcomeMu.Unlock()
 		a.events.Emit("management.completed", eventlog.Fields{Route: r.URL.Path, Method: r.Method})
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")

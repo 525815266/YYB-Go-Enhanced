@@ -12,18 +12,43 @@ import (
 // explicit fleet. Its status summarizes the best visible member. Identity and
 // profile remain the primary's; the console opts into the real member records.
 // Selection uses stored status only; listing never refreshes or probes a login.
-func accountListForRequest(w http.ResponseWriter, r *http.Request, accounts []*store.WechatAccount) (list []*store.WechatAccount, includeMembers, ok bool) {
+func (a *App) accountListForRequest(w http.ResponseWriter, r *http.Request, accounts []*store.WechatAccount) ([]store.AccountPublic, bool) {
+	includeMembers := false
 	if value := r.URL.Query().Get("include_members"); value != "" {
 		include, err := strconv.ParseBool(value)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "include_members must be a boolean")
-			return nil, false, false
+			return nil, false
 		}
-		if include {
-			return accounts, true, true
-		}
+		includeMembers = include
 	}
-	return accountRepresentatives(accounts), false, true
+	// Only use visible, original members. A representative's status may have
+	// been borrowed from a sibling and cannot be used to infer its health.
+	warnings := make(map[int64][]store.FleetWarning)
+	if !includeMembers {
+		for _, member := range accounts {
+			if root := fleetPrimaryOf(member); root > 0 {
+				protocolHealth, renewalHealth := a.channelHealth(member)
+				if protocolHealth != "" || renewalHealth != "" {
+					warnings[root] = append(warnings[root], store.FleetWarning{
+						ID: member.ID, ScanProduct: member.ScanProduct(),
+						ProtocolHealth: protocolHealth, RenewalHealth: renewalHealth,
+					})
+				}
+			}
+		}
+		accounts = accountRepresentatives(accounts)
+	}
+	out := make([]store.AccountPublic, 0, len(accounts))
+	for _, account := range accounts {
+		pub := a.enrichAccountPublic(account)
+		if !includeMembers && fleetPrimaryOf(account) > 0 {
+			pub.ProtocolHealth, pub.RenewalHealth = "", ""
+			pub.FleetWarnings = warnings[account.ID]
+		}
+		out = append(out, pub)
+	}
+	return out, true
 }
 
 func accountRepresentatives(accounts []*store.WechatAccount) []*store.WechatAccount {

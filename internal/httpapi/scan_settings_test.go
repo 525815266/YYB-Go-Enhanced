@@ -25,6 +25,31 @@ func TestPCMgrRenewScheduleDoesNotUseOAuthLeadTime(t *testing.T) {
 	}
 }
 
+func TestPCMgrRenewalPersistsRotationWhenScheduleMatches(t *testing.T) {
+	app := newKeepAliveTestApp(t)
+	defer app.Close()
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	old := pcmgr.Credentials{AccountID: 42, LoginKey: "before", RenewedAt: now.Add(-2 * time.Hour).Unix(), RenewInterval: 7200, RepeatedShort: true}
+	creds := protocol.LoginBufferCredentials{Provider: "pcmgr", PCMgr: old, ExpiresAt: old.NextRenewAt()}
+	status := "alive"
+	acc, err := app.db.UpsertAccount(ctx, "pcmgr:42", "saved", nil, nil, nil, nil, creds.ToMap(), &status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.refreshCredentials = func(_ context.Context, c protocol.LoginBufferCredentials) (protocol.LoginBufferCredentials, error) {
+		c.PCMgr.LoginKey = "rotated"
+		return c, nil
+	}
+	if _, renewed, err := app.refreshAccount(ctx, acc, false); err != nil || !renewed {
+		t.Fatal("key rotation was not persisted", err)
+	}
+	saved := protocol.CredentialsFromMap(mustKeepAliveAccount(t, app, acc.ID).Credentials)
+	if saved.PCMgr.LoginKey != "rotated" || saved.PCMgr.NextRenewAt() != creds.ExpiresAt || !saved.PCMgr.RepeatedShort {
+		t.Fatal("key or short interval state lost in storage")
+	}
+}
+
 func TestLocalModeCanManageScanSettings(t *testing.T) {
 	a, err := NewApp(Config{ResourceRoot: t.TempDir()})
 	if err != nil {

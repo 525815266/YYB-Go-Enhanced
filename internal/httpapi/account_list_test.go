@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
 
 	"yyb_go/internal/auth"
 	"yyb_go/internal/store"
@@ -90,6 +91,7 @@ func TestAccountEnumerationOptInAndOwnerFiltering(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	app.noteRenewalFailure(ids[2], time.Now())
 	for _, tc := range []struct {
 		query  string
 		user   *auth.User
@@ -119,6 +121,9 @@ func TestAccountEnumerationOptInAndOwnerFiltering(t *testing.T) {
 		}
 		got := make([]int64, 0, len(reply.Data))
 		for _, a := range reply.Data {
+			if tc.user == owner && (len(a.FleetWarnings) != 0 || a.RenewalHealth != "") {
+				t.Fatal("another owner's health leaked into enumeration")
+			}
 			got = append(got, a.ID)
 		}
 		if !reflect.DeepEqual(got, tc.want) {
@@ -134,7 +139,7 @@ func TestIntegrationAccountEnumerationCount(t *testing.T) {
 	}
 	defer app.Close()
 	ctx := context.Background()
-	var root int64
+	var root, peer int64
 	for i, status := range []string{"expired", "alive"} {
 		acc, err := app.db.UpsertAccount(ctx, "integration-list-"+string(rune('a'+i)), "buffer", nil, nil, nil, nil, nil, &status)
 		if err != nil {
@@ -142,7 +147,10 @@ func TestIntegrationAccountEnumerationCount(t *testing.T) {
 		}
 		if i == 0 {
 			root = acc.ID
+		} else {
+			peer = acc.ID
 		}
+		app.noteRenewalFailure(acc.ID, time.Now())
 		if err = app.db.SetAccountFleet(ctx, acc.ID, root); err != nil {
 			t.Fatal(err)
 		}
@@ -164,8 +172,11 @@ func TestIntegrationAccountEnumerationCount(t *testing.T) {
 		var reply struct {
 			Data struct {
 				Items []struct {
-					ID     int64
-					Status string
+					ID            int64
+					Status        string
+					RenewalHealth string               `json:"renewal_health"`
+					FleetWarnings []store.FleetWarning `json:"fleet_warnings"`
+					OpenID        string
 				}
 				Count int
 			}
@@ -178,6 +189,14 @@ func TestIntegrationAccountEnumerationCount(t *testing.T) {
 		}
 		if tc.want == 1 && (reply.Data.Items[0].ID != root || reply.Data.Items[0].Status != "alive") {
 			t.Fatal("integration did not return the primary ID with group availability")
+		}
+		for _, item := range reply.Data.Items {
+			if item.OpenID != "" || (item.ID == peer) != (item.RenewalHealth == "failing") {
+				t.Fatal("integration exposed identity or misattributed warning")
+			}
+			if tc.want == 1 && (len(item.FleetWarnings) != 1 || item.FleetWarnings[0].ID != peer || item.FleetWarnings[0].RenewalHealth != "failing") {
+				t.Fatal("integration lost active member warning or included expired primary")
+			}
 		}
 	}
 	primary, _ := app.db.GetAccount(ctx, root)

@@ -180,6 +180,14 @@ type AccountHeartbeat struct {
 	NextPingAt      int64 `json:"next_ping_at,omitempty"`
 }
 
+// FleetWarning identifies only the affected visible channel, never its profile.
+type FleetWarning struct {
+	ID             int64  `json:"id"`
+	ScanProduct    string `json:"scan_product"`
+	ProtocolHealth string `json:"protocol_health,omitempty"`
+	RenewalHealth  string `json:"renewal_health,omitempty"`
+}
+
 type AccountPublic struct {
 	ScanProduct            string            `json:"scan_product"`
 	FleetPrimaryID         *int64            `json:"fleet_primary_id"`
@@ -197,6 +205,7 @@ type AccountPublic struct {
 	RescanRecommended      bool              `json:"rescan_recommended"`
 	ProtocolHealth         string            `json:"protocol_health,omitempty"`
 	RenewalHealth          string            `json:"renewal_health,omitempty"`
+	FleetWarnings          []FleetWarning    `json:"fleet_warnings,omitempty"`
 	Heartbeat              *AccountHeartbeat `json:"heartbeat,omitempty"`
 	LastCheckedAt          *int64            `json:"last_checked_at"`
 	CreatedAt              int64             `json:"created_at"`

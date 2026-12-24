@@ -108,6 +108,135 @@ func TestPCMgrRefusalMustMatchAllThreeStages(t *testing.T) {
 	}
 }
 
+func TestCircuitUsesFinalAttemptOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name, op string
+		refresh  bool
+	}{
+		{"ticket", eventlog.OpGetCode, false},
+		{"credentials", eventlog.OpGetCode, true},
+		{"h5-ticket", eventlog.OpH5Code, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newKeepAliveTestApp(t)
+			defer app.Close()
+			ctx := withWXOperationContext(context.Background(), tc.op)
+			acc := insertKeepAliveTestAccount(t, app, "retry", time.Now().Add(time.Hour))
+			const target = "wx1234567890abcdef"
+			calls, refreshes := 0, 0
+			app.fetchLoginBuffer = func(context.Context, protocol.LoginBufferCredentials) (string, error) { return "new", nil }
+			app.refreshCredentials = func(_ context.Context, c protocol.LoginBufferCredentials) (protocol.LoginBufferCredentials, error) {
+				refreshes++
+				c.AccessToken = fmt.Sprintf("rotated-%d", refreshes)
+				return c, nil
+			}
+			call := func(context.Context, *store.WechatAccount, string, map[string]any, string, bool) (map[string]any, error) {
+				calls++
+				if calls%2 == 0 {
+					return nil, &protocol.ShortlinkRejectedError{Code: -14}
+				}
+				if tc.refresh {
+					return nil, &protocol.CodeSessionRecoveryError{Cause: &protocol.CodeCredentialRecoveryError{Cause: &protocol.LoginBufferRejectedError{Code: -101}}}
+				}
+				return nil, &protocol.ManualAuthRejectedError{Code: -10}
+			}
+			for i := 0; i < 2; i++ {
+				_, err := app.invokeWXApp(ctx, mustKeepAliveAccount(t, app, acc.ID), target, nil, call)
+				var rejection *protocol.ShortlinkRejectedError
+				var initial *protocol.ManualAuthRejectedError
+				if !errors.As(err, &rejection) || rejection.Code != -14 || !tc.refresh && !errors.As(err, &initial) {
+					t.Fatalf("lost diagnostics on call %d: %v", i+1, err)
+				}
+			}
+			_, err := app.invokeWXApp(ctx, mustKeepAliveAccount(t, app, acc.ID), target, nil, call)
+			var open *circuitOpenError
+			if !errors.As(err, &open) || open.Scope != "target" || calls != 4 || tc.refresh && refreshes != 2 || !tc.refresh && refreshes != 0 {
+				t.Fatalf("calls=%d refreshes=%d err=%v; third call should be held locally", calls, refreshes, err)
+			}
+		})
+	}
+}
+
+func TestRecoveredCodeUpdatesOnlyCurrentAppID(t *testing.T) {
+	for _, outcome := range []string{"success", "empty", "stale"} {
+		t.Run(outcome, func(t *testing.T) {
+			app := newKeepAliveTestApp(t)
+			defer app.Close()
+			ctx := withWXOperationContext(context.Background(), eventlog.OpGetCode)
+			acc := insertKeepAliveTestAccount(t, app, "ticket-retry", time.Now().Add(time.Hour))
+			app.dynamicAppIDs.setEnabled(true)
+			app.dynamicAppIDs.setThreshold(2)
+			const id = "wx1234567890abcdef"
+			app.dynamicAppIDs.recordStrike(id, acc.ID+1)
+			app.fetchLoginBuffer = func(context.Context, protocol.LoginBufferCredentials) (string, error) { return "new", nil }
+			_, err := app.invokeWXApp(ctx, acc, id, nil, func(_ context.Context, used *store.WechatAccount, _ string, _ map[string]any, _ string, _ bool) (map[string]any, error) {
+				if used.LoginBuffer != "new" {
+					return nil, &protocol.ManualAuthRejectedError{Code: -10}
+				}
+				if outcome == "stale" {
+					if err := app.db.SetAccountCredential(ctx, acc.ID, "replacement", map[string]any{"refresh_token_observed_at": 2000}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if outcome != "success" {
+					return nil, protocol.ErrLoginCodeUnavailable
+				}
+				return map[string]any{"code": "synthetic"}, nil
+			})
+			if outcome == "success" {
+				app.dynamicAppIDs.recordStrike(id, acc.ID)
+			}
+			if outcome == "stale" && !errors.Is(err, store.ErrAccountAuthorizationChanged) || outcome == "success" && err != nil || outcome == "empty" && !errors.Is(err, protocol.ErrLoginCodeUnavailable) {
+				t.Fatal("incorrect final result", err)
+			}
+			if _, denied := app.dynamicAppIDs.list()[id]; denied != (outcome == "empty") {
+				t.Fatalf("unexpected dynamic hold: %v", denied)
+			}
+		})
+	}
+}
+
+func TestProtocolNoticeResetsOnlyAfterCodeSuccess(t *testing.T) {
+	app := newKeepAliveTestApp(t)
+	defer app.Close()
+	app.cfg.NotifyChannel = "pushplus"
+	notices := captureNotices(app)
+	b, now := testBreaker(t)
+	app.circuit = b
+	acc := scannedAccount(t, app, "protocol-recovery", 1000)
+	ctx := context.Background()
+	open := func() {
+		for _, id := range []string{"a", "b", "c"} {
+			app.recordCircuitOutcome(ctx, acc, id, eventlog.OpGetCode, &protocol.ShortlinkRejectedError{Code: -14})
+		}
+		*now = now.Add(b.cfg.SessionCooldown)
+	}
+	open()
+	if len(notices()) != 1 {
+		t.Fatal("missing first alert")
+	}
+	app.recordCircuitOutcome(ctx, acc, "a", eventlog.OpH5Code, nil)
+	open()
+	if len(notices()) != 1 {
+		t.Fatal("cooldown or H5 reset the alert")
+	}
+	app.recordCircuitOutcome(ctx, acc, "a", eventlog.OpGetCode, nil)
+	open()
+	if len(notices()) != 2 {
+		t.Fatal("missing alert after real recovery")
+	}
+	app.notifyOffline(acc, "expired", nil)
+	if len(notices()) != 3 {
+		t.Fatal("protocol warning suppressed offline notice")
+	}
+	app.clearRenewalFailure(acc.ID)
+	app.recordCircuitOutcome(ctx, acc, "a", eventlog.OpGetCode, nil)
+	app.notifyOffline(acc, "expired", nil)
+	if len(notices()) != 3 {
+		t.Fatal("unrelated health resets re-armed the offline notice")
+	}
+}
+
 func TestProtocolHealthRequiresMiniProgramSuccess(t *testing.T) {
 	b, now := testBreaker(t)
 	for _, id := range []string{"a", "b", "c"} {
@@ -131,6 +260,7 @@ func TestProtocolHealthRequiresMiniProgramSuccess(t *testing.T) {
 
 func TestProtocolHealthBelongsToMemberNotRepresentative(t *testing.T) {
 	app, primary, peer := fleetTestSetup(t)
+	app.noteRenewalFailure(peer.ID, time.Now())
 	for _, id := range []string{"a", "b", "c"} {
 		app.circuit.record(primary.ID, id, eventlog.OpGetCode, circuitAppReject)
 	}
@@ -149,8 +279,23 @@ func TestProtocolHealthBelongsToMemberNotRepresentative(t *testing.T) {
 			if len(health) != 2 || health[primary.ID] != "degraded" || health[peer.ID] != "" {
 				t.Fatal("warning is not scoped to the failed member")
 			}
+			for _, member := range reply.Data {
+				if (member.ID == peer.ID) != (member.RenewalHealth == "failing") || len(member.FleetWarnings) != 0 {
+					t.Fatal("incorrect per-member renewal health")
+				}
+			}
 		} else if len(health) != 1 || health[primary.ID] != "" {
 			t.Fatal("aggregate incorrectly reports primary's warning")
+		} else {
+			group := reply.Data[0]
+			if group.RenewalHealth != "" || len(group.FleetWarnings) != 2 {
+				t.Fatal("aggregate lost member warnings or misattributed renewal failure")
+			}
+			for _, warning := range group.FleetWarnings {
+				if warning.ScanProduct == "" || (warning.ID == primary.ID) != (warning.ProtocolHealth == "degraded") || (warning.ID == peer.ID) != (warning.RenewalHealth == "failing") {
+					t.Fatal("wrong member warning")
+				}
+			}
 		}
 	}
 }
@@ -211,5 +356,16 @@ func TestSessionWarningRespectsCircuitPolicy(t *testing.T) {
 	put(accountURL, false)
 	if app.enrichAccountPublic(acc).ProtocolHealth != "" {
 		t.Fatal("warning survived policy reset")
+	}
+	put(accountURL, true)
+	reject()
+	if len(sent()) != 2 {
+		t.Fatal("account policy reset did not re-arm the notice")
+	}
+	put("/api/circuit-settings", false)
+	put("/api/circuit-settings", true)
+	reject()
+	if len(sent()) != 3 {
+		t.Fatal("global policy reset did not re-arm the notice")
 	}
 }

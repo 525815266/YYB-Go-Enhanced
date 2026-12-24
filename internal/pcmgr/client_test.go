@@ -3,6 +3,7 @@ package pcmgr
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -57,6 +58,29 @@ func TestRenewRejectsDifferentIdentityAndMalformedKey(t *testing.T) {
 	}
 	if previous.LoginKey != "old" {
 		t.Fatal("failed renewal mutated credentials")
+	}
+}
+
+func TestRepeatedShortRenewalScheduleSurvivesRestart(t *testing.T) {
+	c := Credentials{AccountID: 42, LoginKey: "old", ClientGUID: strings.Repeat("a", 32), RenewedAt: 10}
+	if c.NextRenewAt() != 10+86400 {
+		t.Fatal("unknown interval should schedule a daily check")
+	}
+	for _, step := range []struct{ interval, delay int64 }{
+		{7200, 60}, {7200, 3600}, {60, 300}, {15 * 86400, 15 * 43200}, {3600, 60}, {1800, 900},
+	} {
+		raw := PBInt(PBInt(nil, 2, 2), 3, 42)
+		raw = PBInt(PBBytes(raw, 4, []byte("replacement")), 5, uint64(step.interval))
+		now := c.NextRenewAt()
+		next, err := parseRenew(raw, c, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(next)
+		c = Credentials{}
+		if err != nil || json.Unmarshal(b, &c) != nil || c.NextRenewAt() != now+step.delay {
+			t.Fatalf("interval %d: delay %d, want %d", step.interval, c.NextRenewAt()-now, step.delay)
+		}
 	}
 }
 

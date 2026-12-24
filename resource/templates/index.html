@@ -995,7 +995,7 @@
   <link rel="stylesheet" href="/static/css/scan-channel.css?v=049">
   <link rel="stylesheet" href="/static/css/multi-channel.css?v=20261109">
   <script src="/static/js/scan-channel.js?v=094"></script>
-  <script src="/static/js/fleet-ui.js?v=20261223"></script>
+  <script src="/static/js/fleet-ui.js?v=20261224"></script>
 </head>
 <body>
   <div class="app">
@@ -1482,7 +1482,8 @@
     }
 
     function proxyText(config) {
-      if (!config || !config.configured) return "直连";
+      if (typeof config?.configured !== "boolean") return "代理配置待确认";
+      if (!config.configured) return "直连";
       if (config.provider_profile_id) return `供应商代理${config.region_city ? ` · ${config.region_city}` : config.region_province ? ` · ${config.region_province}` : " · 全国"}`;
       if (config.mode === "static") return "静态代理";
       return "动态代理 API";
@@ -1573,30 +1574,62 @@
 
     let heartbeatRefreshPending = false;
     let accountLoadsPending = 0;
+    let accountLoadSequence = 0;
+
+    function sameAccount(a, b) {
+      return !!a && !!b && a.id === b.id && a.openid === b.openid && a.scan_product === b.scan_product &&
+        a.created_at === b.created_at && a.refresh_token_observed_at === b.refresh_token_observed_at;
+    }
+
+    async function readAccountProxies(accounts, previous = []) {
+      const old = new Map(previous.map(account => [account.id, account]));
+      const configs = new Map();
+      await Promise.all(accounts.map(async account => {
+        const key = String(account.id);
+        if (sameAccount(old.get(account.id), account) && state.proxyConfigs.has(key)) {
+          configs.set(key, state.proxyConfigs.get(key));
+          return;
+        }
+        try {
+          const config = await api("GET", `/accounts/proxy?ref=${encodeURIComponent(account.id)}`);
+          if (typeof config?.configured === "boolean") configs.set(key, config);
+        } catch { /* No cache entry: show unknown and retry on the next poll. */ }
+      }));
+      return configs;
+    }
+
     async function refreshHeartbeatBars() {
       // PCMgr and other channels have no heartbeat row, but their status
       // still changes. Never replace an in-progress edit with an older poll.
-      if (document.hidden || heartbeatRefreshPending || accountLoadsPending || !state.accounts.length) return;
+      if (document.hidden || heartbeatRefreshPending || accountLoadsPending) return;
       heartbeatRefreshPending = true;
+      const sequence = accountLoadSequence;
       const before = state.accounts.slice();
+      const stale = () => accountLoadsPending || sequence !== accountLoadSequence || before.length !== state.accounts.length ||
+        before.some((item, i) => item !== state.accounts[i]);
       try {
         const accounts = await api("GET", "/accounts?include_members=1");
-        if (!Array.isArray(accounts) || accountLoadsPending || before.length !== state.accounts.length ||
-            before.some((item, i) => item !== state.accounts[i])) return;
+        if (!Array.isArray(accounts) || stale()) return;
         const byID = new Map(accounts.map(account => [String(account.id), account]));
-        const fields = ["openid", "fleet_primary_id", "scan_product", "status", "protocol_health", "renewal_health",
-          "rescan_recommended", "credential_expires_at", "refresh_token_observed_at", "remark", "nickname"];
-        const changed = before.length !== accounts.length || before.some(account => {
+        const fields = ["fleet_primary_id", "status", "protocol_health", "renewal_health",
+          "rescan_recommended", "credential_expires_at", "remark", "nickname"];
+        const membershipChanged = before.length !== accounts.length || before.some(account => !sameAccount(account, byID.get(String(account.id))));
+        const needProxies = membershipChanged || accounts.some(account => !state.proxyConfigs.has(String(account.id)));
+        const configs = needProxies ? await readAccountProxies(accounts, before) : state.proxyConfigs;
+        if (stale()) return;
+        const changed = membershipChanged || configs.size !== state.proxyConfigs.size || before.some(account => {
           const next = byID.get(String(account.id));
           return !next || fields.some(field => account[field] !== next[field]);
         });
         if (changed) {
           if (document.querySelector("dialog[open], .account-status-toggle[aria-expanded=true], [data-confirm-status]:disabled")) return;
           const selected = getSelectedAccount();
-          const keepRemark = selected && byID.get(String(selected.id))?.openid === selected.openid &&
+          const keepRemark = selected && sameAccount(selected, byID.get(String(selected.id))) &&
             ($("accountRemarkInput").value !== (selected.remark || "") || document.activeElement === $("accountRemarkInput"));
+          state.proxyConfigs = configs;
           state.accounts = accounts;
           renderAccounts({keepRemark});
+          if (!sameAccount(selected, getSelectedAccount())) await loadAccountCircuit();
           return;
         }
         for (const account of before) account.heartbeat = byID.get(String(account.id))?.heartbeat;
@@ -1667,6 +1700,7 @@
     function syncSelectedAccount(keepRemark = false) {
       const selected = getSelectedAccount();
       const label = selected ? accountName(selected) : "未选择";
+      renderAccountProxySummary(selected);
       $("selectedAccountName").textContent = label;
       $("currentAccountText").textContent = label;
       if (!keepRemark) $("accountRemarkInput").value = selected?.remark || "";
@@ -1727,7 +1761,7 @@
       params.set("ref", account.id);
       history.replaceState(null, "", `/?${params}`);
       syncSelectedAccount();
-      loadAccountProxySummary();
+      loadAccountCircuit();
       setActivity(`已选择账号：${accountName(account)}`);
       requestAnimationFrame(() => {
         const dock = $("mobileAccountActions");
@@ -1847,24 +1881,16 @@
       renderStats(keepRemark);
     }
 
-    async function loadAccountProxySummary() {
-      loadAccountCircuit();
-      const account = getSelectedAccount();
+    function renderAccountProxySummary(account) {
       if (!account) {
         $("accountProxyStatus").textContent = "选择账号后读取配置";
         return;
       }
-      const openid = account.openid;
-      $("accountProxyStatus").textContent = "正在读取代理配置";
-      try {
-        const config = await api("GET", `/accounts/proxy?ref=${encodeURIComponent(account.id)}`);
-        if (state.selectedOpenID !== openid) return;
-		state.proxyConfigs.set(String(account.id), config);
-		const prefix = account.status === "expired" ? "账号需重扫，配置已保留 · " : "";
-		$("accountProxyStatus").textContent = `${prefix}${proxyText(config)}${config.configured ? ` · ${config.proxy_type === "socks5" ? "SOCKS5" : "HTTP CONNECT"}` : ""}${config.keepalive_supported === false ? " · 短效代理，不可用于保活" : ""}`;
-      } catch (error) {
-        if (state.selectedOpenID === openid) $("accountProxyStatus").textContent = `读取失败：${error.message}`;
-      }
+      const config = state.proxyConfigs.get(String(account.id));
+      const prefix = account.status === "expired" ? "账号需重扫 · " : "";
+      const type = config?.configured ? (config.proxy_type === "socks5" ? " · SOCKS5" : " · HTTP CONNECT") : "";
+      const note = config?.keepalive_supported === false ? " · 短效代理，不可用于保活" : "";
+      $("accountProxyStatus").textContent = prefix + proxyText(config) + type + note;
     }
 
     let circuitLoadSequence = 0;
@@ -1873,6 +1899,7 @@
     async function loadAccountCircuit() {
       const sequence = ++circuitLoadSequence;
       const account = getSelectedAccount();
+      circuitMasterEnabled = false;
       $("accountCircuitEnabled").disabled = true;
       $("accountCircuitEnabled").checked = false;
       $("saveAccountCircuit").disabled = true;
@@ -1880,7 +1907,7 @@
       if (!account) { $("accountCircuitEnabled").checked = false; return; }
       try {
         const data = await api("GET", `/accounts/circuit-settings?ref=${encodeURIComponent(account.id)}`);
-        if (sequence !== circuitLoadSequence) return;
+        if (sequence !== circuitLoadSequence || !sameAccount(account, getSelectedAccount())) return;
         circuitMasterEnabled = data.global_enabled;
         $("accountCircuitEnabled").checked = data.effective;
         $("accountCircuitStatus").textContent = !data.global_enabled ? `当前不生效：全局总控已关闭。账号原设置：${data.account_enabled ? "开启" : "关闭"}，总控开启后恢复。` : data.effective ? "当前生效：此账号启用熔断" : "当前生效：此账号已关闭熔断";
@@ -2061,26 +2088,29 @@
     }
 
     async function loadAccounts({background = false} = {}) {
+      const sequence = ++accountLoadSequence;
       accountLoadsPending++;
       if (!background) {
         parkMobileAccountActions();
         $("accountStrip").innerHTML = `<div class="empty-state">账号加载中</div>`;
       }
       try {
-        state.accounts = await api("GET", "/accounts?include_members=1");
-		state.proxyConfigs.clear();
-		await Promise.all(state.accounts.map(async account => {
-		  try { state.proxyConfigs.set(String(account.id), await api("GET", `/accounts/proxy?ref=${encodeURIComponent(account.id)}`)); } catch { /* Selected account reports details. */ }
-		}));
+        const accounts = await api("GET", "/accounts?include_members=1");
+        if (sequence !== accountLoadSequence) return;
+        const configs = await readAccountProxies(accounts);
+        if (sequence !== accountLoadSequence) return;
+        state.accounts = accounts;
+        state.proxyConfigs = configs;
         const requestedRef = new URLSearchParams(location.search).get("ref");
         const requestedAccount = requestedRef
           ? state.accounts.find(account => String(account.id) === requestedRef || account.openid === requestedRef)
           : null;
         if (requestedAccount) state.selectedOpenID = requestedAccount.openid;
         renderAccounts();
-        await loadAccountProxySummary();
-        setActivity("账号列表已加载");
+        await loadAccountCircuit();
+        if (sequence === accountLoadSequence) setActivity("账号列表已加载");
       } catch (error) {
+        if (sequence !== accountLoadSequence) return;
         if (!background) {
           parkMobileAccountActions();
           $("accountStrip").innerHTML = `<div class="empty-state">账号加载失败：${escapeHTML(error.data?.detail || error.message)}</div>`;
@@ -2719,7 +2749,7 @@
       if (account && account.openid !== state.selectedOpenID) {
         state.selectedOpenID = account.openid;
         syncSelectedAccount();
-        loadAccountProxySummary();
+        loadAccountCircuit();
       }
     });
 

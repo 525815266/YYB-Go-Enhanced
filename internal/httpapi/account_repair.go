@@ -77,6 +77,9 @@ func (a *App) handleAccountRepair(w http.ResponseWriter, r *http.Request) {
 		removedSet[id] = struct{}{}
 		a.invalidateProxyLease(id)
 		a.clearKeepAliveRetry(id)
+		a.clearRenewalFailure(id)
+		a.circuit.forget(id)
+		a.notifier.forget(id)
 	}
 	for _, candidate := range candidates {
 		if _, ok := removedSet[candidate.ID]; !ok {
