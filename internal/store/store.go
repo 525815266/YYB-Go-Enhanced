@@ -193,6 +193,7 @@ type AccountPublic struct {
 	FleetPrimaryID         *int64            `json:"fleet_primary_id"`
 	ID                     int64             `json:"id"`
 	OpenID                 string            `json:"openid"`
+	ChannelOpenID          string            `json:"channel_openid,omitempty"`
 	UIN                    *int64            `json:"uin"`
 	Alias                  *string           `json:"alias"`
 	Nickname               *string           `json:"nickname"`
@@ -1198,6 +1199,7 @@ func (a *WechatAccount) ScanProduct() string {
 
 func (a *WechatAccount) Public() AccountPublic {
 	product := a.ScanProduct()
+	var channelOpenID string
 	var refreshTokenObservedAt *int64
 	rescanRecommended := a.SessionOnly()
 	var credentialExpiresAt *int64
@@ -1225,7 +1227,11 @@ func (a *WechatAccount) Public() AccountPublic {
 	if product == "qbbrowser" {
 		var qb qbbrowser.Credentials
 		raw, _ := json.Marshal(a.Credentials["qbbrowser"])
-		_ = json.Unmarshal(raw, &qb)
+		// Old imports can use a machine ID after the prefix. Only show an
+		// actual channel OpenID that belongs to this account reference.
+		if json.Unmarshal(raw, &qb) == nil && strings.TrimSpace(qb.OpenID) != "" && qb.Identity() == a.OpenID {
+			channelOpenID = qb.OpenID
+		}
 		// Native WXAuth has an upstream expiry; historical ctk-only imports
 		// do not. Neither has a verified 30-day authorization lifetime.
 		credentialExpiresAtValue, credentialExpiresIn = int64Credential(a.Credentials, "expires_at"), int64Credential(a.Credentials, "expires_in")
@@ -1254,6 +1260,7 @@ func (a *WechatAccount) Public() AccountPublic {
 		FleetPrimaryID:         a.FleetPrimaryID,
 		ID:                     a.ID,
 		OpenID:                 a.OpenID,
+		ChannelOpenID:          channelOpenID,
 		UIN:                    a.UIN,
 		Alias:                  a.Alias,
 		Nickname:               a.Nickname,

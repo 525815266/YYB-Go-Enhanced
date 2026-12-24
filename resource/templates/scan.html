@@ -230,8 +230,8 @@
       </div>
     </section>
   </main>
-  <script src="/static/js/scan-channel.js?v=094"></script>
-  <script src="/static/js/scan-multi.js?v=20261215"></script>
+  <script src="/static/js/scan-channel.js?v=095"></script>
+  <script src="/static/js/scan-multi.js?v=20261224"></script>
   <script>
     const $ = id => document.getElementById(id);
     if (new URLSearchParams(location.search).get('ref')) {
@@ -345,7 +345,18 @@
       showMode(quick?'quick':'qr');
     });
     function resetAccount(){ account=null; $("accountBox").classList.remove("visible"); $("accountPlaceholder").hidden=false; setMessage(""); }
-    function showAccount(nextAccount){ account=nextAccount; $("accountName").textContent=account.remark||account.nickname||account.alias||account.openid; $("accountId").textContent=String(account.id); $("accountOpenid").textContent=account.openid||"-"; $("accountStatus").textContent=account.status||"unknown"; $("remarkInput").value=account.remark||""; $("accountPlaceholder").hidden=true; $("accountBox").classList.add("visible"); }
+    function showAccount(nextAccount){
+      account=nextAccount;
+      const openID=accountDisplayOpenID(account);
+      $("accountName").textContent=account.remark||account.nickname||account.alias||openID||("账号 "+account.id);
+      $("accountId").textContent=String(account.id);
+      $("accountOpenid").textContent=openID||"暂不可用";
+      $("copyBtn").disabled=!openID;
+      $("accountStatus").textContent=account.status||"unknown";
+      $("remarkInput").value=account.remark||"";
+      $("accountPlaceholder").hidden=true;
+      $("accountBox").classList.add("visible");
+    }
     function setQuickState(name,detail,avatar){ $("quickName").textContent=name; $("quickDetail").textContent=detail; if(avatar){ const img=document.createElement("img"); img.className="quick-avatar"; img.alt="微信头像"; img.src=avatar; $("quickAvatar").replaceWith(img); img.id="quickAvatar"; }else if($("quickAvatar").tagName==="IMG"){ const div=document.createElement("div"); div.className="quick-avatar"; div.id="quickAvatar"; div.textContent="微"; $("quickAvatar").replaceWith(div); } }
     function parseLocalResponse(text){ let value=JSON.parse(text); if(typeof value==="string") value=JSON.parse(value); return value; }
     async function localWechat(port,path,body,timeout=3000){ const controller=new AbortController(); const timer=setTimeout(()=>controller.abort(),timeout); try{ const response=await fetch(`https://localhost.weixin.qq.com:${port}${path}`,{method:"POST",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:controller.signal}); if(!response.ok) throw new Error(`HTTP ${response.status}`); return parseLocalResponse(await response.text()); }finally{clearTimeout(timer);} }
@@ -403,7 +414,7 @@
         const nextAccount=await api('POST',`/quick-login/${config.session_id}/confirm`,{redirect_url:result.jsdata.redirect_url});
         if(generation!==quickGeneration)return;
         showAccount(nextAccount);
-        setQuickState('账号已保存',nextAccount.remark||nextAccount.nickname||nextAccount.openid,profile.headimgurl||'');
+        setQuickState('账号已保存',nextAccount.remark||nextAccount.nickname||accountDisplayOpenID(nextAccount)||('账号 '+nextAccount.id),profile.headimgurl||'');
         $('scanProxyMessage').textContent=`授权完成。新账号使用 ${proxyChoiceLabel()}，已有账号保留原代理。`;
       }catch(error){
         if(generation===quickGeneration)setQuickState('快速登录失败',error.message);
@@ -456,7 +467,13 @@
     async function saveRemark(silent=false){ if(!account)return false; const button=$("saveRemarkBtn"); button.disabled=true; try{ const result=await api("PUT","/accounts/remark",{ref:String(account.id),remark:$("remarkInput").value}); account=result.account; if(!silent) setMessage(result.warning||"备注已保存",result.warning?"error":"ok"); return true; }catch(error){setMessage(`备注保存失败：${error.message}`,"error"); return false;}finally{button.disabled=false;} }
 	async function syncAccount(){ if(!account)return; const button=$("syncBtn"); button.disabled=true; button.textContent="正在添加"; setMessage("正在保存备注并同步面板"); try{ if(!await saveRemark(true))return; const multi=!!(window.ScanMulti&&ScanMulti.active()),syncRef=multi&&ScanMulti.syncRef()||String(account.id); const result=await api("POST","/api/qinglong/sync",{ref:syncRef}); const envName=result.name||"YYB_SERVER"; setMessage(result.added?`已添加到面板 ${envName}：账号 ${syncRef}${multi?"（主账号，其余渠道自动轮换）":""}`:`面板 ${envName} 已包含账号 ${syncRef}，无需重复添加`,"ok"); button.textContent="已添加到面板"; }catch(error){ setMessage(error.message.includes("配置")?"尚未配置自动化面板，请返回控制台填写连接信息。":`同步失败：${error.message}`,"error"); button.textContent="添加到面板"; }finally{button.disabled=false;} }
 	applyAuthModeUI();
-	$("scanProxyMode").addEventListener("change",toggleProxyFields); $("scanProxyProfile").addEventListener("change",showProxyChoice); $("scanProvince").addEventListener("change",event=>loadScanCities(event.target.value).catch(error=>$('scanProxyMessage').textContent=`城市列表读取失败：${error.message}`)); $("scanCity").addEventListener("change",showProxyChoice); $("scanLocationBtn").addEventListener("click",recommendLocation); $("scanLocationUseBtn").addEventListener("click",()=>useRecommendedLocation().catch(error=>$('scanProxyMessage').textContent=`采用推荐失败：${error.message}`)); $("scanLocationDismissBtn").addEventListener("click",hideLocationSuggestion); $("scanProxyTestBtn").addEventListener("click",testProxy); $("scanProxyApplyBtn").addEventListener("click",applyProxy); $("quickModeBtn").addEventListener("click",()=>showMode("quick")); $("qrModeBtn").addEventListener("click",()=>showMode("qr")); $("quickAuthBtn").addEventListener("click",authorizeQuick); $("quickRetryBtn").addEventListener("click",detectQuickLogin); $("refreshBtn").addEventListener("click",newQR); $("backBtn").addEventListener("click",async()=>{stopTimers();await retireQR();if(window.ScanMulti)await ScanMulti.stopAll();location.href="/";}); $("saveRemarkBtn").addEventListener("click",()=>saveRemark()); $("syncBtn").addEventListener("click",syncAccount); $("copyBtn").addEventListener("click",async()=>{ try{await copyText(account?.openid||"");setMessage("OpenID 已复制","ok");}catch{setMessage("OpenID 已选中，请按 Ctrl+C 完成复制","error");} });
+	$("scanProxyMode").addEventListener("change",toggleProxyFields); $("scanProxyProfile").addEventListener("change",showProxyChoice); $("scanProvince").addEventListener("change",event=>loadScanCities(event.target.value).catch(error=>$('scanProxyMessage').textContent=`城市列表读取失败：${error.message}`)); $("scanCity").addEventListener("change",showProxyChoice); $("scanLocationBtn").addEventListener("click",recommendLocation); $("scanLocationUseBtn").addEventListener("click",()=>useRecommendedLocation().catch(error=>$('scanProxyMessage').textContent=`采用推荐失败：${error.message}`)); $("scanLocationDismissBtn").addEventListener("click",hideLocationSuggestion); $("scanProxyTestBtn").addEventListener("click",testProxy); $("scanProxyApplyBtn").addEventListener("click",applyProxy); $("quickModeBtn").addEventListener("click",()=>showMode("quick")); $("qrModeBtn").addEventListener("click",()=>showMode("qr")); $("quickAuthBtn").addEventListener("click",authorizeQuick); $("quickRetryBtn").addEventListener("click",detectQuickLogin); $("refreshBtn").addEventListener("click",newQR); $("backBtn").addEventListener("click",async()=>{stopTimers();await retireQR();if(window.ScanMulti)await ScanMulti.stopAll();location.href="/";}); $("saveRemarkBtn").addEventListener("click",()=>saveRemark()); $("syncBtn").addEventListener("click",syncAccount);
+    $("copyBtn").addEventListener("click",async()=>{
+      const openID=accountDisplayOpenID(account);
+      if(!openID)return;
+      try{await copyText(openID);setMessage("OpenID 已复制","ok");}
+      catch{setMessage("OpenID 已选中，请按 Ctrl+C 完成复制","error");}
+    });
     toggleProxyFields();
 	function channelMode(){
 		quickConfig=null;quickProfile=null;quickPort=null;

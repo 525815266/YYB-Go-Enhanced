@@ -12,6 +12,9 @@
   ];
   const info = product => channels.find(item => item.id === (product || 'appstore'));
   window.scanChannels = () => channels.slice();
+  // Keep account.openid as the YYB ref: old QQ imports may use a device ID.
+  window.accountDisplayOpenID = account => account?.scan_product === 'qbbrowser'
+    ? (account.channel_openid || '') : (account?.openid || '');
   window.scanChannelName = product => info(product)?.name || (product ? String(product) : 'YYB');
   window.scanChannelBadge = product => info(product)?.badge || 'yyb';
   window.scanChannelOrder = product => Math.max(0, channels.findIndex(item => item.id === (product || 'appstore')));

@@ -153,6 +153,7 @@
     </div>
   </dialog>
   <div class="toast" id="toast" hidden role="status"></div>
+  <script src="/static/js/scan-channel.js?v=095"></script>
   <script>
     const initialView = new URLSearchParams(location.search).get("view");
     const state = { accounts: [], fleetMembers: new Map(), memberToPrimary: new Map(), selectedRef: "", jobs: [], runs: [], panelName: "任务面板", panelEnvName: "YYB_SERVER", mode: initialView === "logs" ? "runs" : "tasks", pushOpen: initialView === "push", taskView: "configured", busy: new Set(), pendingRun: null, openLogKey: "", logText: "", logLoading: false, runsRequestPending: false, logRequestPending: false, timer: null };
@@ -160,7 +161,7 @@
     function escapeHTML(value) { return String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#039;"); }
     async function api(method, url, body) { const options = { method, headers: { "Content-Type": "application/json" } }; if (body !== undefined) options.body = JSON.stringify(body); const response = await fetch(url, options); const text = await response.text(); let payload = null; try { payload = text ? JSON.parse(text) : null; } catch { throw new Error(`服务返回了非 JSON 内容（HTTP ${response.status}）`); } if (!payload) throw new Error(`服务返回空响应（HTTP ${response.status}）`); const envelope = typeof payload === "object" && !Array.isArray(payload) && "code" in payload; if (!response.ok || (envelope && payload.code !== 0)) throw new Error(envelope ? (payload.msg || `请求失败（HTTP ${response.status}）`) : `HTTP ${response.status}`); return envelope ? payload.data : payload; }
     function showToast(message, error = false) { const toast = $("toast"); toast.textContent = message; toast.classList.toggle("error", error); toast.hidden = false; clearTimeout(showToast.timer); showToast.timer = setTimeout(() => { toast.hidden = true; }, 3200); }
-    function accountName(account) { return account.remark || account.nickname || account.alias || account.openid || `账号 ${account.id}`; }
+    function accountName(account) { return account.remark || account.nickname || account.alias || accountDisplayOpenID(account) || `账号 ${account.id}`; }
     function accountNumber(account) { const index = state.accounts.findIndex(item => item.openid === account?.openid); return index >= 0 ? index + 1 : "-"; }
     function accountLabel(account) { return account ? `账号 ${accountNumber(account)}${account.remark ? ` · ${account.remark}` : ""}` : "未选择账号"; }
     const getSelectedAccount = () => state.accounts.find(item => String(item.id) === String(state.selectedRef) || item.openid === state.selectedRef) || null;
@@ -220,7 +221,7 @@
       const accountState = account?.status === "alive" ? "可用" : account?.status === "expired" ? "需重新扫码" : account?.status === "session_only" ? "需补授权" : "待确认";
       const members = account ? state.fleetMembers.get(account.id) : null;
       const fleetInfo = members && members.length > 1 ? ` · 多渠道主账号（含 ${members.map(m => `ID ${m.id}`).join(" / ")}，运行时自动轮换，子账号已隐藏）` : "";
-      $("accountIdentity").innerHTML = account ? `状态：<strong>${accountState}</strong> · 账号：<code>${escapeHTML(accountLabel(account))}</code> · OpenID：<code>${escapeHTML(account.openid)}</code>${escapeHTML(fleetInfo)}` : "请先扫码添加账号";
+      $("accountIdentity").innerHTML = account ? `状态：<strong>${accountState}</strong> · 账号：<code>${escapeHTML(accountLabel(account))}</code> · OpenID：<code>${escapeHTML(accountDisplayOpenID(account) || "暂不可用")}</code>${escapeHTML(fleetInfo)}` : "请先扫码添加账号";
       $("runScope").textContent = account ? `${accountLabel(account)} 的运行日志` : "账号运行日志";
       $("pushAccountContext").textContent = account ? `${accountLabel(account)} 的通知配置，切换账号会读取对应设置。` : "请先添加账号，再配置独立推送。";
       $("togglePushBtn").disabled = !account;

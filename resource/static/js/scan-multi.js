@@ -17,7 +17,7 @@
     return element;
   };
   const productOf = account => account.scan_product || 'appstore';
-  const labelOf = account => account.remark || account.nickname || account.alias || account.openid || `账号 ${account.id}`;
+  const labelOf = account => account.remark || account.nickname || account.alias || accountDisplayOpenID(account) || `账号 ${account.id}`;
   const statusText = status => status === 'alive' ? '可用' : status === 'expired' ? '需重扫' : status === 'session_only' ? '需补授权' : '待确认';
   const channelInfo = product => scanChannels().find(channel => channel.id === product) || {id: product, name: scanChannelName(product), badge: scanChannelBadge(product), description: ''};
   const badgeImage = channel => {
