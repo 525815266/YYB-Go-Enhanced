@@ -313,3 +313,41 @@ python3 baihua_vote.py --probe-yyb-oauth --ref 2
 截至当前 YYB iLink 服务端对此返回 `invalid api_name`，说明应用宝小程序会话不具备完整
 微信客户端的 `/cgi-bin/micromsg-bin/mp-geta8key` 能力。探测失败不会提交投票，也不会
 覆盖已有 token；若后续协议端补齐并返回 OAuth code，脚本会自动走活动回调并缓存 JWT。
+
+# 饿了么幸运星（幸运星.py）
+
+`幸运星.py` 收录通用版 v1.6.2（2026-12-24），执行饿了么「幸运星」会员权益中心任务：
+首页聚合查询余额、星饱饱养成、签到、夺宝/抽奖、浏览/第三方任务、收益明细翻页统计、
+兑换商城预览与汇总。类型为下单 / 邀请助力的任务自动跳过；自动兑换默认关闭，
+需显式设置 `ELM_EXCHANGE=1` 才会消耗幸运星（另有 `ELM_EXCHANGE_MAX`、`ELM_EXCHANGE_PICK`）。
+
+账号二选一：
+
+- **Cookie 模式**：青龙环境变量 `ELM_COOKIE`（多号换行，`备注#cookie` / `cookie#备注` / 裸 cookie），
+  或脚本同目录 `elm_cookie.txt`。兼容 `LUCKYSTAR`、`XX_ACCOUNTS`、`LS_ACCOUNTS`、`LUCKYSTAR_ACCOUNTS`。
+- **YYB 取码模式**：未配置 Cookie 时读取 `YYB_SERVER`（每行 `地址@账号ID或OpenID`），
+  逐号调用 `/wxapp/getCode` 取小程序 code 并走 `ipassport login.do` 换饿了么 Cookie；
+  开启协议鉴权时设置 `YYB_API_KEY`（Bearer）。可用 `ELM_ONLY_REFS=1,2` 只跑指定账号。
+  取码 / 换登录态失败时回退同目录 `elm_cookies_cache.json` 中该账号上次缓存。
+
+脚本头部元数据为 `# cron: 30 8 * * *`，自带 0~15 分钟随机错峰启动（`ELM_OFFSET_MAX=0` 关闭）、
+按账号的每日一次锁（`ELM_FORCE=1` 强制重跑）和风控熔断。常用开关：`ELM_SKIP_SIGNIN=1`、
+`ELM_SKIP_TASKS=1`、`ELM_SKIP_DRAW=1`、`ELM_CULTIVATION=0`、`ELM_DEBUG=1`、`ELM_PROXY`。
+排错命令：`--dump-account`、`--prime`、`--selftest`、`--risk-check`。
+脚本依赖 `requests`（Python 3.10+），运行时会在脚本同目录生成 `lucky_devices.json`、
+`lucky_state.json`、`elm_cookies_cache.json` 等本地数据文件，属于账号凭据 / 设备信息，请勿公开。
+
+本次仅完成 YYB_SERVER 适配、语法检查与取码流程单元测试，**尚未在真实账号上验收**本版本的签到与任务结果；
+先小范围验证后再扩大账号，避免高频或整点并发触发风控。
+
+# 名创优品（MCYP.js）
+
+`MCYP.js` 为名创优品小程序签到任务脚本：`YYB_SERVER` 多账号取码登录后查询 mini 币余额、
+执行签到任务与每日任务（含浏览任务）并领取奖励。依赖 `axios`、`crypto-js`（`npm install axios crypto-js`）。
+
+- 青龙环境变量 `YYB_SERVER` 每行一个 `地址@账号ID或OpenID`，可另设 `YYB_API_KEY`（Bearer）；
+- token 缓存默认写入脚本同目录 `mcypcookie.json`，可用 `MCYP_CACHE_FILE` 指定；
+- 脚本头部元数据 `// cron: 30 8 * * *`，已接入 `yyb-account-guard.js` 账号公共状态缓存；
+- 未登录 / 取码失败等明确错误会记录状态，任一账号失败时退出码为 1。
+
+本次仅完成语法检查与静态合并，尚未在真实账号上验收名创优品登录与任务结果。
