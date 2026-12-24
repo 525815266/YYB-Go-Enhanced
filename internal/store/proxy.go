@@ -97,7 +97,8 @@ func setDirectScanEgress(ctx context.Context, tx *sql.Tx, accountID, now int64) 
 (account_id,mode,proxy_type,refresh_ahead_seconds,protocol_proxy_mode,created_at,updated_at)
 VALUES(?,'direct','http',?,'direct',?,?) ON CONFLICT(account_id) DO UPDATE SET
 mode='direct',proxy_type='http',static_proxy='',api_url='',provider_profile_id=NULL,
-region_code='',region_province='',region_city='',updated_at=excluded.updated_at`,
+region_code='',region_province='',region_city='',protocol_proxy_mode='direct',
+updated_at=excluded.updated_at`,
 		accountID, DefaultProxyRefreshAheadSeconds, now, now)
 	return err
 }
