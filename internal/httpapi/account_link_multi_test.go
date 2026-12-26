@@ -39,6 +39,10 @@ func TestQQMultiLinkUsesNativeUnionID(t *testing.T) {
 				if w.Code != 200 || len(rows) != 2 {
 					t.Fatal("QQ native identity not accepted", w.Code)
 				}
+				var reply struct{ Data store.AccountPublic }
+				if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || reply.Data.OpenID != creds.OpenID || reply.Data.ChannelOpenID != creds.QBBrowser.OpenID {
+					t.Fatal("QQ scan response lost the account reference or the channel OpenID")
+				}
 			} else if (w.Code != 409 && w.Code != 422) || len(rows) != 1 {
 				t.Fatal("unverified QQ identity changed accounts", w.Code)
 			}

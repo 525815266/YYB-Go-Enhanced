@@ -595,7 +595,8 @@ func newOpenAPISpec() map[string]any {
 				"AccountPublic": objectSchema([]string{"id", "openid", "created_at", "updated_at"}, map[string]any{
 					"scan_product":              map[string]any{"type": "string", "enum": []string{"appstore", "pcmgr", "gameassist", "ldplayer", "qbbrowser"}, "description": "账号原扫码渠道。"},
 					"id":                        int64Schema(),
-					"openid":                    map[string]any{"type": "string"},
+					"openid":                    map[string]any{"type": "string", "description": "YYB 账号引用，可用于 ref。QQ 浏览器账号保留 qbbrowser: 前缀。"},
+					"channel_openid":            map[string]any{"type": "string", "description": "QQ 浏览器返回的原始 OpenID，仅在与账号匹配时提供。用于展示和复制，不作为 YYB 的 ref。"},
 					"uin":                       nullableInt64Schema(),
 					"alias":                     nullableStringSchema("账号别名。"),
 					"nickname":                  nullableStringSchema("账号昵称。"),

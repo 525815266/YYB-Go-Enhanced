@@ -54,7 +54,7 @@ async function poll(){
  if(r.status==='authorized'){
   clearInterval(timer);
   const a=await api('/qr/'+sid+'/confirm',{method:'POST'});
-  document.getElementById('s').textContent='添加成功: '+(a.nickname||a.openid);
+  document.getElementById('s').textContent='添加成功: '+(a.nickname||a.channel_openid||(a.scan_product==='qbbrowser'?'ID '+a.id:a.openid));
  }
  if(['expired','cancelled','unknown'].includes(r.status)){clearInterval(timer)}
 }

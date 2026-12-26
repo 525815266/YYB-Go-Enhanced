@@ -994,7 +994,7 @@
   </style>
   <link rel="stylesheet" href="/static/css/scan-channel.css?v=049">
   <link rel="stylesheet" href="/static/css/multi-channel.css?v=20261109">
-  <script src="/static/js/scan-channel.js?v=094"></script>
+  <script src="/static/js/scan-channel.js?v=095"></script>
   <script src="/static/js/fleet-ui.js?v=20261224"></script>
 </head>
 <body>
@@ -1467,7 +1467,7 @@
     }
 
     function accountName(account) {
-      return account.remark || account.nickname || account.alias || account.openid || "未命名账号";
+      return account.remark || account.nickname || account.alias || accountDisplayOpenID(account) || "未命名账号";
     }
 
     function accountNumber(account) {
@@ -1820,6 +1820,7 @@
         }
         const account = group.primary;
         const name = accountName(account);
+        const openID = escapeHTML(accountDisplayOpenID(account) || "暂不可用");
 		const proxy = proxyText(state.proxyConfigs.get(String(account.id)));
         const isExpired = account.status === "expired";
         const {tone, text: status, tip} = FleetUI.health(account);
@@ -1847,7 +1848,7 @@
               </span>
             </span>
             <span class="account-meta" title="最后检查 ${formatChecked(account.last_checked_at)}">ID ${escapeHTML(number)} · ${escapeHTML(proxy)}${!isExpired && state.proxyConfigs.get(String(account.id))?.keepalive_supported === false ? " · 不可保活" : ""}</span>
-            <span class="account-openid" title="OpenID: ${escapeHTML(account.openid)}">OpenID: ${escapeHTML(account.openid)}</span>
+            <span class="account-openid" title="OpenID: ${openID}">OpenID: ${openID}</span>
           </span>
           ${lifecycleMarkup(account)}
           <span class="account-row-actions"><button type="button" class="btn secondary" data-update-account aria-label="更新 ${escapeHTML(name)} 的扫码">更新</button><a class="btn secondary" href="${FleetUI.scanHref(account)}" aria-label="给 ${escapeHTML(name)} 扫更多渠道">多渠道扫码</a><a class="btn secondary" href="/proxies?ref=${encodeURIComponent(account.id)}" aria-label="管理 ${escapeHTML(name)} 的代理">代理</a></span>

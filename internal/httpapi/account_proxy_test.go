@@ -373,6 +373,57 @@ func TestExistingAccountRescanPreservesProxySetting(t *testing.T) {
 	}
 }
 
+func TestScanOnlyStoreFromScanForcesDirectKeepAlive(t *testing.T) {
+	t.Setenv("GIN_MODE", "test")
+	ctx := context.Background()
+	app, err := NewApp(Config{
+		ResourceRoot:   t.TempDir(),
+		RequestTimeout: time.Second,
+		TCPProxy:       "http-connect://global.example:8080",
+	})
+	if err != nil {
+		t.Fatalf("NewApp() error = %v", err)
+	}
+	defer app.Close()
+
+	status := "alive"
+	account, err := app.db.UpsertAccount(ctx, "scan-only-openid", "old-buffer", nil, nil, nil, nil, nil, &status)
+	if err != nil {
+		t.Fatalf("UpsertAccount() error = %v", err)
+	}
+	profile, err := app.db.CreateProxyProviderProfile(ctx, "扫码动态代理", "ipzan", "http", "https://example.invalid/extract")
+	if err != nil {
+		t.Fatalf("CreateProxyProviderProfile() error = %v", err)
+	}
+	if _, err := app.db.UpsertAccountProxySetting(ctx, account.ID, "api", "http", "", "", &profile.ID,
+		"370100", "山东省", "济南市", 300, nil); err != nil {
+		t.Fatalf("seed proxy setting: %v", err)
+	}
+
+	creds := protocol.LoginBufferCredentials{
+		Provider:     "pcmgr",
+		OpenID:       account.OpenID,
+		AccessToken:  "new-access",
+		RefreshToken: "new-refresh",
+		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+	}
+	if _, err := app.storeFromScan(ctx, "new-buffer", creds, nil, true); err != nil {
+		t.Fatalf("scan-only storeFromScan() error = %v", err)
+	}
+	setting, err := app.db.GetAccountProxySetting(ctx, account.ID)
+	if err != nil {
+		t.Fatalf("read proxy setting: %v", err)
+	}
+	if setting.Mode != "direct" || setting.ProviderProfileID != nil ||
+		setting.RegionCode != "" || setting.ProtocolProxyMode != "direct" {
+		t.Fatalf("scan-only authorization left persistent proxy routing: %#v", setting)
+	}
+	proxy, fallbackDirect, err := app.resolveWXAppProxy(ctx, account.ID)
+	if err != nil || proxy != "" || fallbackDirect {
+		t.Fatalf("scan-only keepalive route = %q, fallback=%t, err=%v", proxy, fallbackDirect, err)
+	}
+}
+
 func TestExistingAccountRescanUpdatesOnlyPersistentStaticProxy(t *testing.T) {
 	app, err := NewApp(Config{ResourceRoot: t.TempDir(), RequestTimeout: time.Second})
 	if err != nil {
