@@ -112,6 +112,8 @@ volumes:
 
 这只是增量示例，不能替换原来的 environment/volumes。执行器创建目录和 socket 后，再重建 YYB 服务。
 
+部分 NAS 面板会按渲染后的配置直接创建容器，导致容器没有 Compose labels。当前执行器会在 `docker compose ps` 找不到服务时，仅按配置中的精确 `container_name` 回退识别；如果容器实际没有把 `/run/yyb-maintenance` 以 bind 方式挂入，仍需按上面的 volumes 配置重建一次容器。
+
 5. 将执行器交给宿主机服务管理器运行。以下是 systemd 示例，路径和组 ID 必须对应自己的部署：
 
 ```ini

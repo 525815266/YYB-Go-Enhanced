@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 OFFICIAL_IMAGE = 'ghcr.io/525815266/yyb-go-enhanced'
-SEMVER = re.compile(r'[0-9]{1,4}.[0-9]{1,4}.[0-9]{1,4}')
+SEMVER = re.compile(r'[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}')
 
 
 class Agent:
@@ -40,6 +40,21 @@ class Agent:
 
     def container(self):
         ids = self.compose_command('ps', '-a', '-q', self.service).splitlines()
+        if len(ids) != 1:
+            # Some NAS Docker panels create the container from the rendered
+            # Compose config but omit Compose labels. In that case
+            # `docker compose ps` cannot find the already-running service even
+            # though the explicit container_name is correct. Fall back only to
+            # that exact configured name; never select a fuzzy match.
+            config = json.loads(self.compose_command('config', '--format', 'json'))
+            service = config.get('services', {}).get(self.service, {})
+            name = service.get('container_name') or self.service
+            candidates = []
+            for line in self.command('docker', 'ps', '-a', '--format', '{{.ID}}\t{{.Names}}').splitlines():
+                parts = line.split('\t', 1)
+                if len(parts) == 2 and parts[1] == name:
+                    candidates.append(parts[0])
+            ids = candidates
         if len(ids) != 1:
             raise RuntimeError('维护目标必须是一个已存在的 Compose 容器，未修改服务。')
         return json.loads(self.command('docker', 'inspect', ids[0]))[0]

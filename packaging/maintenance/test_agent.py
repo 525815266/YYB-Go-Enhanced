@@ -42,5 +42,15 @@ class AgentTests(unittest.TestCase):
     def test_refuses_custom_image(self):
         self.assertEqual(self.run_update(image='local/test:latest'), [])
 
+    def test_falls_back_to_exact_container_name_without_compose_labels(self):
+        rendered = json.dumps({'services': {'yyb-go': {'container_name': 'yyb-go'}}})
+        inspected = {'Id': 'container-id', 'Config': {}, 'State': {}}
+        with patch.object(self.agent, 'compose_command', side_effect=[
+                '', rendered]), patch.object(
+                self.agent, 'command', side_effect=[
+                    'container-id\tyyb-go\nother-id\tyyb-go-old', json.dumps([inspected])
+                ]):
+            self.assertEqual(self.agent.container(), inspected)
+
 if __name__ == '__main__':
     unittest.main()
