@@ -500,6 +500,17 @@ func requireAdmin(w http.ResponseWriter, r *http.Request) bool {
 	}
 	return true
 }
+
+// requireMaintenanceAdmin treats the deliberately unauthenticated local mode
+// as its implicit single administrator. Authenticated deployments still need
+// an actual admin session. This keeps local installations usable without
+// weakening the authenticated deployment boundary.
+func (a *App) requireMaintenanceAdmin(w http.ResponseWriter, r *http.Request) bool {
+	if a.auth == nil {
+		return true
+	}
+	return requireAdmin(w, r)
+}
 func setSessionCookie(w http.ResponseWriter, token string, secure bool, ttl time.Duration) {
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: token, Path: "/", MaxAge: int(ttl.Seconds()), HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode})
 }

@@ -379,7 +379,7 @@ func (c *updateChecker) check(ctx context.Context) (string, error) {
 }
 
 func (a *App) handleMaintenancePage(w http.ResponseWriter, r *http.Request) {
-	if !requireAdmin(w, r) {
+	if !a.requireMaintenanceAdmin(w, r) {
 		return
 	}
 	serveFileOrText(w, r, filepath.Join(a.resources.Templates, "maintenance.html"), "Maintenance page missing")
@@ -417,8 +417,10 @@ func (a *App) maintenanceRequest(ctx context.Context, method, path string, body 
 }
 
 func (a *App) handleMaintenance(w http.ResponseWriter, r *http.Request) {
-	// Unlike legacy local mode, system operations NEVER allow anonymous access.
-	if !requireAdmin(w, r) {
+	// Local mode is a deliberate single-user deployment and has no auth store,
+	// so its implicit administrator may use maintenance. Authenticated
+	// deployments still require an admin session.
+	if !a.requireMaintenanceAdmin(w, r) {
 		return
 	}
 	current, _, _ := version.Info()

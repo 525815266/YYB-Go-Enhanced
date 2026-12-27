@@ -176,7 +176,7 @@ func TestUpdateStandardProxyEnvironment(t *testing.T) {
 }
 
 func TestMaintenanceRequiresAdminAndConfirmation(t *testing.T) {
-	a := &App{}
+	a := &App{auth: &auth.Store{}}
 	for _, tc := range []struct {
 		role, header, body string
 		want               int
@@ -196,6 +196,38 @@ func TestMaintenanceRequiresAdminAndConfirmation(t *testing.T) {
 		if w.Code != tc.want {
 			t.Errorf("role=%s: %d %s", tc.role, w.Code, w.Body.String())
 		}
+	}
+}
+
+func TestMaintenanceAllowsLocalModeAndReportsMissingExecutor(t *testing.T) {
+	a := &App{}
+	request := httptest.NewRequest(http.MethodGet, "/api/maintenance", nil)
+	response := httptest.NewRecorder()
+	a.handleMaintenance(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("local maintenance status = %d body=%s", response.Code, response.Body.String())
+	}
+	var body struct {
+		Code int `json:"code"`
+		Data struct {
+			ManagedUpdate bool   `json:"managed_update"`
+			Message       string `json:"message"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode local maintenance response: %v", err)
+	}
+	if body.Code != 0 || body.Data.ManagedUpdate || body.Data.Message == "" {
+		t.Fatalf("local maintenance response = %#v", body)
+	}
+
+	post := httptest.NewRecorder()
+	postRequest := httptest.NewRequest(http.MethodPost, "/api/maintenance", strings.NewReader(`{"action":"restart","confirm":true,"request_id":"0123456789abcdef"}`))
+	postRequest.Header.Set("Content-Type", "application/json")
+	postRequest.Header.Set("X-YYB-Maintenance", "1")
+	a.handleMaintenance(post, postRequest)
+	if post.Code != http.StatusConflict || !strings.Contains(post.Body.String(), "尚未配置维护执行器") {
+		t.Fatalf("local maintenance POST = %d %s", post.Code, post.Body.String())
 	}
 }
 
