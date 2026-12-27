@@ -155,9 +155,26 @@ func TestRunNativeKeepAliveBackoffAndBusiness13Expiry(t *testing.T) {
 	if accountStatus(got) != "alive" {
 		t.Fatalf("transient native failure expired account: %s", accountStatus(got))
 	}
+	if pub := app.enrichAccountPublic(got); pub.RenewalHealth != "failing" {
+		t.Fatalf("transient native failure health = %q, want failing", pub.RenewalHealth)
+	}
 	app.refreshDueAccounts(ctx)
 	if calls != 1 {
 		t.Fatalf("backed-off native account was retried prematurely: calls=%d", calls)
+	}
+
+	// A later native success is a real recovery and must clear the shared
+	// renewal warning just like an OAuth renewal success.
+	app.clearKeepAliveRetry(accTransient.ID)
+	app.renewNativeSession = func(context.Context, *store.WechatAccount, string, time.Duration, time.Duration, bool) (bool, error) {
+		return true, nil
+	}
+	app.runNativeKeepAlive(ctx, got, "", false)
+	if _, failing := app.renewalFailureSince(accTransient.ID); failing {
+		t.Fatal("native recovery left renewal failure set")
+	}
+	if pub := app.enrichAccountPublic(got); pub.RenewalHealth != "" {
+		t.Fatalf("native recovery health = %q, want empty", pub.RenewalHealth)
 	}
 
 	// Exhausted PSK + AutoAuth business -13 expires the account cleanly while keeping channel marker.
