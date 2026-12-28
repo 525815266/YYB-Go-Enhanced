@@ -164,8 +164,6 @@ jobs:
               --push \
               --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
               --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-              --cache-from type=gha \
-              --cache-to type=gha,mode=max \
               "${tag_args[@]}" \
               .; then
               exit 0
