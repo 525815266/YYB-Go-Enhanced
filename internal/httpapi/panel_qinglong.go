@@ -62,7 +62,8 @@ func (d *qingLongDriver) authenticate(ctx context.Context) (string, error) {
 	}
 	resp, err := d.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("连接青龙面板失败: %w", err)
+		// A url.Error wraps the authentication URL, including the client secret.
+		return "", fmt.Errorf("连接青龙面板失败，请检查网络和面板地址")
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -136,15 +137,28 @@ func (d *qingLongDriver) request(ctx context.Context, method, path string, body 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("青龙面板 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(rawBody)))
 	}
-	if out == nil {
-		return nil
-	}
 	var envelope struct {
-		Code int             `json:"code"`
-		Msg  string          `json:"message"`
+		Code json.RawMessage `json:"code"`
 		Data json.RawMessage `json:"data"`
 	}
-	if err := json.Unmarshal(rawBody, &envelope); err == nil && (envelope.Code == 200 || envelope.Code == 0) && envelope.Data != nil {
+	// A successful HTTP status can still carry a rejected write. Check the
+	// business result even for updates and deletes that don't expect data.
+	if err := json.Unmarshal(rawBody, &envelope); err == nil && envelope.Code != nil {
+		var code json.Number
+		if err := json.Unmarshal(envelope.Code, &code); err != nil || code == "" {
+			return fmt.Errorf("青龙面板业务状态无效")
+		}
+		if code != "200" && code != "0" {
+			return fmt.Errorf("青龙面板操作失败，状态码 %s", code)
+		}
+	}
+	if out == nil {
+		if len(rawBody) > 0 && (!json.Valid(rawBody) || strings.TrimSpace(string(rawBody)) == "false") {
+			return fmt.Errorf("青龙面板未返回有效的操作结果")
+		}
+		return nil
+	}
+	if envelope.Data != nil {
 		if err := json.Unmarshal(envelope.Data, out); err != nil {
 			return fmt.Errorf("解析青龙面板响应 data 失败: %w", err)
 		}

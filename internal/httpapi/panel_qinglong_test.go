@@ -38,6 +38,33 @@ func TestQingLongDriverReadsLargeLogIndex(t *testing.T) {
 	}
 }
 
+func TestQingLongWriteChecksBusinessStatus(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		ok   bool
+	}{
+		{`{"code":200,"data":null}`, true}, {`{"code":"0"}`, true}, {"", true},
+		{`{"code":403,"message":"fixture-private"}`, false}, {`{"code":"500","message":"fixture-private"}`, false},
+		{`{"code":null}`, false}, {`{"code":"denied"}`, false}, {"false", false}, {"<html>login</html>", false},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/open/auth/token" {
+					_, _ = w.Write([]byte(`{"code":200,"data":{"token":"fixture","expiration":3600}}`))
+					return
+				}
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			driver := newQingLongDriver(server.URL, "id", "secret", time.Second)
+			err := driver.DeleteCrons(context.Background(), []int64{99})
+			if (err == nil) != tc.ok || err != nil && strings.Contains(err.Error(), "fixture-private") {
+				t.Fatal("unexpected panel status", err)
+			}
+		})
+	}
+}
+
 func TestQingLongDriverLogDetailUsesCanonicalEndpointOnce(t *testing.T) {
 	requestCount := 0
 	requestedPath := ""

@@ -339,6 +339,9 @@ func (d *arcadiaDriver) RunCrons(ctx context.Context, ids []int64) error {
 }
 
 func (d *arcadiaDriver) DeleteCrons(ctx context.Context, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
 	return d.request(ctx, http.MethodPost, "/api/open/cron/v1/delete", map[string]any{"id": ids}, nil)
 }
 

@@ -326,7 +326,9 @@
     document.getElementById("platformUserName").textContent = name;
     document.getElementById("platformUserRole").textContent = authEnabled ? (user.role === "admin" ? "管理员" : "普通用户") : "本机模式";
     const roleLabel = authEnabled ? (user.role === "admin" ? "管理员" : "普通用户") : "本机模式";
-    maintenanceAllowed = authEnabled && user.role === "admin";
+    // Local mode has no auth store and /api/auth/me exposes its implicit
+    // administrator as auth_enabled=false. Do not disable maintenance there.
+    maintenanceAllowed = !authEnabled || user.role === "admin";
     if (updateDialog.open && maintenanceAllowed) void checkMaintenance().then(running => { if (running) void pollMaintenance(); });
     const roleStat = document.getElementById("currentRoleText");
     const quotaStat = document.getElementById("currentQuotaText");

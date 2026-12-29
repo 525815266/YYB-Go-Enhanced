@@ -242,13 +242,22 @@ func (a *App) runNativeKeepAlive(ctx context.Context, acc *store.WechatAccount, 
 			}
 			return
 		}
-		a.setKeepAliveRetry(acc.ID, time.Now().Add(nativeKeepAliveBackoff))
+		// Native keepalive failures used to be visible only in the event log.
+		// Keep the same lifecycle as OAuth renewal failures so the panel and the
+		// sustained-failure notification do not claim a healthy account while
+		// its native session is repeatedly rejected or unreachable.
+		now := time.Now()
+		if since := a.noteRenewalFailure(acc.ID, now); now.Sub(since) >= renewalFailureNotifyAfter {
+			a.notifyOffline(acc, renewalFailingStatus, err)
+		}
+		a.setKeepAliveRetry(acc.ID, now.Add(nativeKeepAliveBackoff))
 		if ctx.Err() == nil {
 			log.Printf("keepalive: account id=%d native session refresh failed: %v", acc.ID, err)
 		}
 		return
 	}
 	a.clearKeepAliveRetry(acc.ID)
+	a.clearRenewalFailure(acc.ID)
 	if renewed {
 		a.events.Emit("keepalive.native_renewed", eventlog.ForAccount(acc))
 		log.Printf("keepalive: account id=%d native session renewed", acc.ID)

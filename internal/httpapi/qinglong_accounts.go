@@ -67,6 +67,8 @@ type qingLongAccountCleanup struct {
 	Status            string
 	EnvEntriesRemoved int
 	TasksDeleted      int
+	stage             string
+	jobs              []store.AccountScriptJob
 }
 
 type qingLongEnvChange struct {
@@ -889,16 +891,53 @@ func removeAccountFromYYBServer(existing string, acc *store.WechatAccount) (stri
 	return strings.Join(kept, "\n"), removed
 }
 
+// Task IDs are local to one panel and can disappear or be reused. In
+// particular, older releases kept the mapping after marking an account
+// expired. Only delete a currently managed task for this exact account.
+func (a *App) managedCleanupIDs(ctx context.Context, id int64, jobs []store.AccountScriptJob) ([]int64, error) {
+	wanted := make(map[int64]bool, len(jobs))
+	for _, job := range jobs {
+		if job.QLCronID > 0 && job.AccountID == id {
+			wanted[job.QLCronID] = true
+		}
+	}
+	if len(wanted) == 0 {
+		return nil, nil
+	}
+	prefix := "[YYB:" + strconv.FormatInt(id, 10) + "]"
+	crons, err := a.qinglong.listCrons(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	var ids []int64
+	for _, cron := range crons {
+		if wanted[cron.ID] && strings.HasPrefix(strings.TrimSpace(cron.Name), prefix) {
+			ids = append(ids, cron.ID)
+			delete(wanted, cron.ID)
+		}
+	}
+	return ids, nil
+}
+
+// Caller holds panelSyncMu through the local write so a concurrent sync
+// cannot reinsert the reference between panel cleanup and account deletion.
 func (a *App) cleanupAccountFromQingLong(ctx context.Context, acc *store.WechatAccount) (qingLongAccountCleanup, error) {
 	result := qingLongAccountCleanup{Status: "skipped"}
 	if !a.qinglong.configured() {
 		return result, nil
 	}
 
+	result.stage = "job_bindings"
 	jobs, err := a.db.ListAccountScriptJobs(ctx, acc.ID)
 	if err != nil {
 		return result, err
 	}
+	result.stage = "panel_task_list"
+	cronIDs, err := a.managedCleanupIDs(ctx, acc.ID, jobs)
+	if err != nil {
+		return result, err
+	}
+	result.stage = "panel_env_list"
 	envName, _ := a.qingLongServerEnvName(ctx)
 	envs, err := a.qinglong.listEnvs(ctx, envName)
 	if err != nil {
@@ -911,7 +950,12 @@ func (a *App) cleanupAccountFromQingLong(ctx context.Context, acc *store.WechatA
 		if env.Name != envName {
 			continue
 		}
-		value, removed := removeAccountFromYYBServer(env.Value, acc)
+		result.stage = "account_references"
+		migrated, _, err := a.migratePendingAccountReferences(ctx, env.Value, acc)
+		if err != nil {
+			return result, err
+		}
+		value, removed := removeAccountFromYYBServer(migrated, acc)
 		if removed == 0 {
 			continue
 		}
@@ -929,6 +973,7 @@ func (a *App) cleanupAccountFromQingLong(ctx context.Context, acc *store.WechatA
 			_ = a.qinglong.updateEnvEntry(ctx, updated[i], updated[i].Value)
 		}
 	}
+	result.stage = "panel_env_update"
 	for _, change := range changes {
 		if err := a.qinglong.updateEnvEntry(ctx, change.env, change.newValue); err != nil {
 			rollbackEnvs()
@@ -943,6 +988,7 @@ func (a *App) cleanupAccountFromQingLong(ctx context.Context, acc *store.WechatA
 			_ = a.qinglong.upsertEnv(ctx, env.Name, env.Value, env.Remarks)
 		}
 	}
+	result.stage = "panel_env_delete"
 	for _, env := range deletions {
 		if err := a.qinglong.deleteEnvEntries(ctx, []int64{env.ID}); err != nil {
 			rollbackAllEnvs()
@@ -951,23 +997,16 @@ func (a *App) cleanupAccountFromQingLong(ctx context.Context, acc *store.WechatA
 		deleted = append(deleted, env)
 	}
 
-	cronIDs := make([]int64, 0, len(jobs))
-	seenCronIDs := make(map[int64]struct{}, len(jobs))
-	for _, job := range jobs {
-		if job.QLCronID <= 0 {
-			continue
+	if len(cronIDs) != 0 {
+		result.stage = "panel_task_delete"
+		if err := a.qinglong.deleteCrons(ctx, cronIDs); err != nil {
+			rollbackAllEnvs()
+			return result, err
 		}
-		if _, exists := seenCronIDs[job.QLCronID]; exists {
-			continue
-		}
-		seenCronIDs[job.QLCronID] = struct{}{}
-		cronIDs = append(cronIDs, job.QLCronID)
-	}
-	if err := a.qinglong.deleteCrons(ctx, cronIDs); err != nil {
-		rollbackAllEnvs()
-		return result, err
 	}
 
+	result.stage = ""
+	result.jobs = jobs
 	result.Status = "completed"
 	result.TasksDeleted = len(cronIDs)
 	return result, nil

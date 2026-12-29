@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"yyb_go/internal/store"
 )
 
 func TestAccountCompactWithLegacyOrphanOwner(t *testing.T) {
@@ -129,7 +131,7 @@ func TestDeleteAccountRestoresOwnerWhenAccountDatabaseFails(t *testing.T) {
 	if err = app.db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err = app.deleteAccountWithOwner(ctx, 1); err == nil {
+	if _, err = app.deleteAccountWithOwner(ctx, &store.WechatAccount{ID: 1}); err == nil {
 		t.Fatal("expected database failure")
 	}
 	if owner, err := app.auth.AccountOwner(ctx, 1); err != nil || owner != u.ID {

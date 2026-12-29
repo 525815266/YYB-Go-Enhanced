@@ -693,6 +693,9 @@
     .account-tools .input { grid-column: span 4; min-width: 0; }
     .account-tools .btn { grid-column: span 3; }
     .account-tools #saveRemarkBtn { grid-column: span 2; }
+    .delete-notice:not([hidden]) { margin:10px 0; font-size:13px; line-height:1.6; overflow-wrap:anywhere; }
+    .delete-notice.error { color:var(--danger); }
+    .delete-notice .btn { margin:6px 0 0; }
 
     .proxy-summary {
       display: flex;
@@ -995,7 +998,7 @@
   <link rel="stylesheet" href="/static/css/scan-channel.css?v=049">
   <link rel="stylesheet" href="/static/css/multi-channel.css?v=20261109">
   <script src="/static/js/scan-channel.js?v=095"></script>
-  <script src="/static/js/fleet-ui.js?v=20261224"></script>
+  <script src="/static/js/fleet-ui.js?v=20261229-delete"></script>
 </head>
 <body>
   <div class="app">
@@ -1095,6 +1098,10 @@
               <button class="btn secondary" id="updateAccountLinkBtn" type="button" title="生成只能更新当前账号的一次性扫码链接">生成更新链接</button>
               <a class="btn secondary" id="multiScanLink" href="/scan" title="给当前账号补扫其他渠道，或重新扫码更新">多渠道扫码</a>
               <button class="btn danger" id="deleteAccountBtn" type="button">删除账号</button>
+            </div>
+            <div class="delete-notice" id="deleteAccountNotice" role="status" hidden>
+              <div id="deleteAccountMessage"></div>
+              <button class="btn danger" type="button" id="deleteLocalOnlyBtn" hidden>已核对面板，仅删除本地失效账号</button>
             </div>
             <div class="proxy-summary">
               <div class="proxy-summary-copy">
@@ -1352,6 +1359,7 @@
       // first render, so opening the page never replays failures that are old.
       expiredSeen: null,
       syncingAccount: false,
+      deletingAccount: false,
       panelEnvName: "YYB_SERVER",
       defaultScanProduct: "appstore"
     };
@@ -1601,7 +1609,7 @@
     async function refreshHeartbeatBars() {
       // PCMgr and other channels have no heartbeat row, but their status
       // still changes. Never replace an in-progress edit with an older poll.
-      if (document.hidden || heartbeatRefreshPending || accountLoadsPending) return;
+      if (document.hidden || heartbeatRefreshPending || accountLoadsPending || state.deletingAccount) return;
       heartbeatRefreshPending = true;
       const sequence = accountLoadSequence;
       const before = state.accounts.slice();
@@ -1711,7 +1719,8 @@
       $("updateAccountLinkBtn").disabled = !selected;
       $("addAccountLinkBtn").disabled = !selected;
       $("syncAllQingLongBtn").disabled = state.accounts.length === 0;
-      $("deleteAccountBtn").disabled = !selected;
+      $("deleteAccountBtn").disabled = !selected || state.deletingAccount;
+      document.querySelectorAll("[data-delete-expired]").forEach(btn => btn.disabled = state.deletingAccount);
       $("mergeAccountsBtn").disabled = state.accounts.length < 2;
       $("mergeChannelsBtn").disabled = state.accounts.length < 2;
       $("multiScanLink").href = selected ? FleetUI.scanHref(selected) : "/scan?multi=1";
@@ -1774,14 +1783,20 @@
       if (status === "expired" && !confirm(`确认将账号 ${number} 标记为已失效，并从青龙移除？`)) return;
       control.disabled = true;
       try {
-        const result = await api("POST", "/accounts/status", { ref: String(account.id), status });
+        const result = await api("POST", "/accounts/status", { account_id: account.id, status });
         const index = state.accounts.findIndex(item => item.id === account.id);
         if (index >= 0) state.accounts[index] = result.account;
         renderAccounts();
-        setActivity(status === "expired" ? `账号 ${number} 已标记失效，青龙关联已清理` : `账号 ${number} 已确认仍有效`);
+        const cleanup = result.qinglong_cleanup?.Status === "skipped" ? "未配置面板" : "面板关联已清理";
+        setActivity(status === "expired" ? `账号 ${number} 已标记失效，${cleanup}` : `账号 ${number} 已确认仍有效`);
       } catch (error) {
         control.disabled = false;
-        setActivity(`账号状态更新失败：${error.message}`);
+        if (error.data?.status === "expired") {
+          await loadAccounts({background:true});
+          setActivity(`ID ${number} · ${error.message}`);
+        } else {
+          setActivity(`账号状态更新失败：${error.message}`);
+        }
       }
     }
 
@@ -2097,9 +2112,10 @@
       }
       try {
         const accounts = await api("GET", "/accounts?include_members=1");
-        if (sequence !== accountLoadSequence) return;
+        if (sequence !== accountLoadSequence) return false;
+        if (!Array.isArray(accounts)) throw new Error("账号列表格式错误");
         const configs = await readAccountProxies(accounts);
-        if (sequence !== accountLoadSequence) return;
+        if (sequence !== accountLoadSequence) return false;
         state.accounts = accounts;
         state.proxyConfigs = configs;
         const requestedRef = new URLSearchParams(location.search).get("ref");
@@ -2109,14 +2125,16 @@
         if (requestedAccount) state.selectedOpenID = requestedAccount.openid;
         renderAccounts();
         await loadAccountCircuit();
-        if (sequence === accountLoadSequence) setActivity("账号列表已加载");
+        if (sequence === accountLoadSequence && !background) setActivity("账号列表已加载");
+        return sequence === accountLoadSequence;
       } catch (error) {
-        if (sequence !== accountLoadSequence) return;
+        if (sequence !== accountLoadSequence) return false;
         if (!background) {
           parkMobileAccountActions();
           $("accountStrip").innerHTML = `<div class="empty-state">账号加载失败：${escapeHTML(error.data?.detail || error.message)}</div>`;
         }
         setActivity("账号列表加载失败");
+        return false;
       } finally {
         accountLoadsPending--;
       }
@@ -2510,38 +2528,79 @@
       }
     }
 
-    async function deleteAccount() {
-      const account = getSelectedAccount();
-      if (!account) return;
-      const label = `ID ${account.id}${account.remark ? `（${account.remark}）` : ""}`;
+    function showDeleteNotice(message, fromFleet, failed = false) {
+      const notice = $("deleteAccountNotice");
+      const anchor = fromFleet ? $("accountStrip") : document.querySelector(".account-tools");
+      anchor.after(notice);
+      notice.classList.toggle("error", failed);
+      notice.hidden = false;
+      $("deleteAccountMessage").textContent = message;
+      $("deleteLocalOnlyBtn").hidden = true;
+      $("deleteLocalOnlyBtn").onclick = null;
+      setActivity(message);
+    }
+
+    async function deleteAccount(account = getSelectedAccount(), fromFleet = false, confirmation = null) {
+      if (!account || state.deletingAccount) return;
+      const label = `ID ${account.id} · ${scanChannelName(account.scan_product || "appstore")}${account.remark ? `（${account.remark}）` : ""}`;
       const envName = state.panelEnvName || "YYB_SERVER";
-      const confirmed = window.confirm(
-        `确认删除账号 ${label}？\n\n` +
-        `将同时删除：\n` +
-        `1. YYB 中该账号及登录态\n` +
-        `2. 面板 ${envName} 中匹配该 ID/OpenID 的条目\n` +
-        `3. YYB 为该账号创建的专属任务\n\n` +
-        `其他账号、手工维护的内容和公共任务不会删除。此操作不可撤销。`
-      );
-      if (!confirmed) return;
+      const question = confirmation
+        ? `确认仅删除本地失效账号 ${label}？\n\n面板清理未完成，旧 ID 可能被新账号复用。请先确认已手工清理面板 ${envName} 中的对应条目和专属任务。\n\n本次不会再操作面板，删除不可撤销。`
+        : `确认删除账号 ${label}？\n\n将删除该账号及登录态，并清理已配置面板 ${envName} 中的对应条目和该账号的专属任务。\n\n同组其他账号和公共任务会保留。删除不可撤销。`;
+      if (!window.confirm(question)) return;
 
       const button = $("deleteAccountBtn");
+      state.deletingAccount = true;
+      ++accountLoadSequence;
       button.disabled = true;
       button.textContent = "删除中";
+      document.querySelectorAll("[data-delete-expired]").forEach(btn => btn.disabled = true);
+      showDeleteNotice(`正在删除 ${label}…`, fromFleet);
       try {
-        const result = await api("DELETE", `/accounts?account_id=${encodeURIComponent(account.id)}`);
-        if (result?.deleted !== account.id) throw new Error("服务端未确认删除所选账号");
-        state.selectedOpenID = "";
-        await loadAccounts();
-        const cleanup = result.qinglong_cleanup === "skipped"
-          ? "面板未配置，已跳过关联清理"
+        const result = await api("DELETE", `/accounts?account_id=${encodeURIComponent(account.id)}`, {
+          expected_openid: account.openid, expected_created_at: account.created_at, expected_status: account.status,
+          ...confirmation
+        });
+        if (result?.deleted !== account.id || (result.openid && result.openid !== account.openid)) {
+          throw new Error("服务端未确认删除所选账号，请刷新列表核对");
+        }
+        // Do not leave a deleted ID selected if the follow-up GET fails.
+        ++accountLoadSequence;
+        state.accounts = state.accounts.filter(item => item.id !== account.id);
+        state.proxyConfigs.delete(String(account.id));
+        if (state.selectedOpenID === account.openid) {
+          const primary = account.fleet_primary_id;
+          const next = state.accounts.find(item => item.id === primary) ||
+            (primary && state.accounts.find(item => item.fleet_primary_id === primary));
+          state.selectedOpenID = next?.openid || "";
+        }
+        const url = new URL(location.href);
+        if ([String(account.id), account.openid].includes(url.searchParams.get("ref"))) {
+          url.searchParams.delete("ref");
+          if (getSelectedAccount()) url.searchParams.set("ref", getSelectedAccount().id);
+          history.replaceState(null, "", url);
+        }
+        renderAccounts();
+        const refreshed = await loadAccounts({background:true});
+        const cleanup = result.qinglong_cleanup === "local_only" ? "仅删除本地记录，面板需手工核对"
+          : result.qinglong_cleanup === "skipped" ? "未配置面板"
           : `已清理面板环境条目 ${result.env_entries_removed} 条、专属任务 ${result.tasks_deleted} 个`;
-        setActivity(`账号 ${label} 已删除；${cleanup}`);
+        showDeleteNotice(`${label} 已删除，${cleanup}${refreshed ? "" : "。列表刷新失败，请重新加载核对"}`, fromFleet, !refreshed);
       } catch (error) {
-        setActivity(`账号删除失败：${error.data?.detail || error.message}`);
+        showDeleteNotice(`${label} 删除失败，${error.message}`, fromFleet, true);
+        if (error.status === 502 && error.data?.local_only_key && account.status === "expired" && !confirmation) {
+          const {local_only_key, expires_at} = error.data;
+          const local = $("deleteLocalOnlyBtn");
+          local.hidden = false;
+          local.textContent = `已核对面板，仅删除本地失效账号 ID ${account.id}`;
+          local.onclick = () => deleteAccount(account, fromFleet, {local_only_key, expires_at});
+        }
       } finally {
+        state.deletingAccount = false;
         button.textContent = "删除账号";
         button.disabled = !getSelectedAccount();
+        document.querySelectorAll("[data-delete-expired]").forEach(btn => btn.disabled = false);
+        $("deleteAccountNotice").scrollIntoView({block:"nearest"});
       }
     }
 
@@ -2705,7 +2764,7 @@
     $("accountLinkDoneBtn").addEventListener("click", closeAccountLinkDialog);
     $("accountLinkCopyBtn").addEventListener("click", async () => { try { await copyText($("accountLinkURL").value, $("accountLinkURL")); setActivity("分享内容已复制"); $("accountLinkCopyBtn").textContent = "已复制"; setTimeout(() => $("accountLinkCopyBtn").textContent = "复制分享内容", 1600); } catch { $("accountLinkURL").focus(); $("accountLinkURL").select(); setActivity("分享内容已选中，请按 Ctrl+C"); } });
     $("accountLinkDialog").addEventListener("cancel", event => { event.preventDefault(); closeAccountLinkDialog(); });
-    $("deleteAccountBtn").addEventListener("click", deleteAccount);
+    $("deleteAccountBtn").addEventListener("click", () => deleteAccount());
     $("saveQingLongBtn").addEventListener("click", saveQingLongConfig);
     $("clearQingLongBtn").addEventListener("click", clearQingLongConfig);
     $("featureSel").addEventListener("change", () => {

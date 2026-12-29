@@ -75,6 +75,25 @@ func (db *DB) DeleteAccountScriptJob(ctx context.Context, accountID int64, scrip
 	return err
 }
 
+// Forget only the bindings observed before panel cleanup. A job may have
+// been recreated with a different cron ID while the panel was responding.
+func (db *DB) ForgetAccountScriptJobs(ctx context.Context, jobs []AccountScriptJob) error {
+	if len(jobs) == 0 {
+		return nil
+	}
+	tx, err := db.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, job := range jobs {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM account_script_jobs WHERE id=? AND account_id=? AND script_key=? AND ql_cron_id=?", job.ID, job.AccountID, job.ScriptKey, job.QLCronID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (db *DB) GetAccountPushSetting(ctx context.Context, accountID int64) (*AccountPushSetting, error) {
 	var setting AccountPushSetting
 	err := db.sql.QueryRowContext(ctx, `

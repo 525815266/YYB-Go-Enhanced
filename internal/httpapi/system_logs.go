@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -37,9 +38,24 @@ func eventRejections(err error) []eventlog.Rejection {
 	return out
 }
 
+type accountOperationKey struct{}
+
+func recordAccountOperation(ctx context.Context, acc *store.WechatAccount, stage string) {
+	if fields, ok := ctx.Value(accountOperationKey{}).(*eventlog.Fields); ok {
+		if acc != nil {
+			*fields = eventlog.ForAccount(acc)
+		}
+		fields.ManagementStage = stage
+	}
+}
+
 func (a *App) logRequests() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		started := time.Now()
+		var fields eventlog.Fields
+		if (c.FullPath() == "/accounts" && c.Request.Method == http.MethodDelete) || c.FullPath() == "/accounts/status" {
+			c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), accountOperationKey{}, &fields))
+		}
 		c.Next()
 		route := c.FullPath()
 		if route == "" {
@@ -64,7 +80,9 @@ func (a *App) logRequests() gin.HandlerFunc {
 		} else if status >= 400 {
 			outcome = "rejected"
 		}
-		a.events.Emit(category+"."+outcome, eventlog.Fields{Route: route, Method: c.Request.Method, Status: status, DurationMS: time.Since(started).Milliseconds()})
+		fields.Route, fields.Method, fields.Status = route, c.Request.Method, status
+		fields.DurationMS = time.Since(started).Milliseconds()
+		a.events.Emit(category+"."+outcome, fields)
 	}
 }
 
