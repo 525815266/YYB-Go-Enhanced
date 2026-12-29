@@ -85,6 +85,7 @@
         <button type="button" class="btn secondary" data-update-account aria-label="更新 ID ${member.id} 的扫码">更新</button>
         <a class="btn secondary" href="/proxies?ref=${encodeURIComponent(member.id)}" aria-label="管理 ID ${member.id} 的代理">代理</a>
         ${isPrimary ? '' : `<button type="button" class="btn secondary" data-leave-fleet aria-label="把 ID ${member.id} 移出多渠道账号">移出</button>`}
+        ${member.status === 'expired' ? `<button type="button" class="btn danger" data-delete-expired aria-label="删除已失效的 ID ${member.id}">删除失效账号</button>` : ''}
       </span>
       ${lifecycleMarkup(member)}
     </div>`;
@@ -186,6 +187,10 @@
       });
       row.querySelector('.fleet-member-actions a').addEventListener('click', event => event.stopPropagation());
       row.querySelector('[data-leave-fleet]')?.addEventListener('click', event => { event.stopPropagation(); leave(group, member); });
+      row.querySelector('[data-delete-expired]')?.addEventListener('click', event => {
+        event.stopPropagation();
+        deleteAccount(member, true);
+      });
       row.querySelectorAll('[data-confirm-status]').forEach(action => action.addEventListener('click', event => {
         event.stopPropagation();
         setAccountStatus(member, action.dataset.confirmStatus, action);

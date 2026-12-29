@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"log"
 	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -80,19 +81,20 @@ const (
 )
 
 type Fields struct {
-	AccountID     int64       `json:"-"`
-	Channel       string      `json:"-"`
-	Route         string      `json:"route,omitempty"`
-	Method        string      `json:"method,omitempty"`
-	Status        int         `json:"http_status,omitempty"`
-	DurationMS    int64       `json:"duration_ms,omitempty"`
-	AppID         string      `json:"app_id,omitempty"`
-	Operation     string      `json:"operation,omitempty"`
-	API           string      `json:"api,omitempty"`
-	Source        string      `json:"source,omitempty"`
-	Rejections    []Rejection `json:"rejections,omitempty"`
-	ResponseStage string      `json:"response_stage,omitempty"`
-	Count         uint64      `json:"count,omitempty"`
+	AccountID       int64       `json:"-"`
+	Channel         string      `json:"-"`
+	Route           string      `json:"route,omitempty"`
+	Method          string      `json:"method,omitempty"`
+	Status          int         `json:"http_status,omitempty"`
+	DurationMS      int64       `json:"duration_ms,omitempty"`
+	AppID           string      `json:"app_id,omitempty"`
+	Operation       string      `json:"operation,omitempty"`
+	API             string      `json:"api,omitempty"`
+	Source          string      `json:"source,omitempty"`
+	Rejections      []Rejection `json:"rejections,omitempty"`
+	ResponseStage   string      `json:"response_stage,omitempty"`
+	ManagementStage string      `json:"management_stage,omitempty"`
+	Count           uint64      `json:"count,omitempty"`
 	// Waited and Refused summarise a burst that pacing queued or turned away.
 	Waited  uint64 `json:"waited,omitempty"`
 	Refused uint64 `json:"refused,omitempty"`
@@ -194,6 +196,46 @@ func New(db *store.DB) (*Logger, error) {
 	return l, nil
 }
 
+// ManagementStageLabel is an allow-list. Never log an upstream message,
+// credential, SQL error or URL as an account operation failure.
+func ManagementStageLabel(stage string) string {
+	switch stage {
+	case "account_lookup":
+		return "读取账号"
+	case "account_changed":
+		return "核对账号身份与授权"
+	case "account_references":
+		return "核对旧账号引用"
+	case "job_bindings":
+		return "读取本地任务关联"
+	case "job_unlink":
+		return "移除本地任务关联"
+	case "panel_task_list":
+		return "核对面板专属任务"
+	case "panel_task_delete":
+		return "删除面板专属任务"
+	case "panel_env_list":
+		return "读取面板环境变量"
+	case "panel_env_update":
+		return "更新面板环境变量"
+	case "panel_env_delete":
+		return "删除面板环境变量"
+	case "owner_lookup":
+		return "读取账号归属"
+	case "owner_remove":
+		return "移除账号归属"
+	case "owner_restore":
+		return "恢复账号归属"
+	case "account_delete":
+		return "删除本地账号"
+	case "account_status":
+		return "更新本地账号状态"
+	case "local_only":
+		return "管理员确认仅删除本地失效账号"
+	}
+	return ""
+}
+
 func (l *Logger) Emit(event string, f Fields) {
 	if l == nil {
 		return
@@ -222,6 +264,9 @@ func (l *Logger) Emit(event string, f Fields) {
 	if !safeOperation(f.Operation) {
 		f.Operation = ""
 	}
+	if ManagementStageLabel(f.ManagementStage) == "" {
+		f.ManagementStage = ""
+	}
 	switch f.ResponseStage {
 	case "mmtls_records", "mmtls_decrypt", "session_payload":
 	default:
@@ -244,6 +289,16 @@ func (l *Logger) Emit(event string, f Fields) {
 	f.Recent = cleanRecent(f.Recent)
 	raw, _ := json.Marshal(f)
 	item := store.SystemLog{CreatedAt: time.Now().UnixMilli(), Level: d.level, Category: d.category, Event: event, Message: d.message, AccountID: f.AccountID, Channel: f.Channel, Details: raw}
+	if d.category == "management" {
+		if f.Route == "/accounts" && f.Method == "DELETE" {
+			item.Message = strings.Replace(d.message, "管理操作", "删除账号", 1)
+		} else if f.Route == "/accounts/status" {
+			item.Message = strings.Replace(d.message, "管理操作", "更新账号状态", 1)
+		}
+		if label := ManagementStageLabel(f.ManagementStage); label != "" {
+			item.Message += " · " + label
+		}
+	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	if l.closed {

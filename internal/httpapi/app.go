@@ -949,31 +949,7 @@ func (a *App) handleAccountsRoot(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, out)
 	case http.MethodDelete:
-		acc, ok := a.resolveAccountForDelete(w, r)
-		if !ok {
-			return
-		}
-		cleanup, err := a.cleanupAccountFromQingLong(r.Context(), acc)
-		if err != nil {
-			writeError(w, http.StatusBadGateway, "青龙关联数据清理失败，本地账号未删除："+err.Error())
-			return
-		}
-		deletedProduct := acc.ScanProduct()
-		deletedGUID, _ := acc.Credentials["device_guid"].(string)
-		if err := a.deleteAccountWithOwner(r.Context(), acc.ID); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if deletedGUID != "" {
-			a.releaseUnusedDeviceSubscription(r.Context(), deletedProduct, deletedGUID)
-		}
-		a.invalidateProxyLease(acc.ID)
-		a.clearKeepAliveRetry(acc.ID)
-		writeJSON(w, http.StatusOK, map[string]any{
-			"deleted": acc.ID, "openid": acc.OpenID,
-			"qinglong_cleanup": cleanup.Status, "env_entries_removed": cleanup.EnvEntriesRemoved,
-			"tasks_deleted": cleanup.TasksDeleted,
-		})
+		a.handleDeleteAccount(w, r)
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}

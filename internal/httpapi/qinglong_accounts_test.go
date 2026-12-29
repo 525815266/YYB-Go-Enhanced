@@ -159,6 +159,7 @@ func TestDeleteAccountKeepsLocalDataWhenQingLongCleanupFails(t *testing.T) {
 	}
 	fake.mu.Lock()
 	fake.envs = append(fake.envs, qingLongEnv{ID: 41, Name: "YYB_SERVER", Value: "manual\nyyb-go:8000@" + ref, Remarks: "keep"})
+	fake.crons = append(fake.crons, qingLongCron{ID: 77, Name: "[YYB:" + ref + "] managed", Command: "task repo/MDHY.js"})
 	fake.failDeleteCrons = true
 	fake.mu.Unlock()
 	if _, err := app.db.UpsertAccountScriptJob(context.Background(), acc.ID, "MDHY.js", 77, "11 8 * * *"); err != nil {

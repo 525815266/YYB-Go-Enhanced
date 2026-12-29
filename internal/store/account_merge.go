@@ -65,8 +65,12 @@ func (db *DB) MergeAccountAuthorization(ctx context.Context, source, target *Wec
 		}
 	}
 	// Deleting source first releases its unique OpenID inside the same transaction.
-	if _, err = deleteAccountRow(ctx, tx, source.ID); err != nil {
+	deleted, err := deleteAccountRow(ctx, tx, source.ID)
+	if err != nil {
 		return nil, err
+	}
+	if !deleted {
+		return nil, ErrAccountAuthorizationChanged
 	}
 	now := time.Now().Unix()
 	_, err = tx.ExecContext(ctx, `UPDATE wechat_accounts SET openid=?,login_buffer=?,credentials=?,nickname=?,alias=?,avatar=?,user_info=?,uin=NULL,status='alive',last_checked_at=?,updated_at=? WHERE id=?`, source.OpenID, source.LoginBuffer, source.credentialJSON, nullableString(source.Nickname), nullableString(source.Alias), nullableString(source.Avatar), userJSON, now, now, target.ID)
