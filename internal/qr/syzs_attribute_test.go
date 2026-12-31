@@ -173,6 +173,7 @@ func TestResolveGameAssistDeviceSendsPingThenAttributeFrame(t *testing.T) {
 	t.Setenv("NO_PROXY", "")
 	t.Setenv("no_proxy", "")
 
+	stubMintPCQimei36(t)
 	dev, err := resolveGameAssistDevice(context.Background(), "", "", appstoreDialOptions{Timeout: 3 * time.Second}, true, false)
 	if err != nil {
 		t.Fatalf("resolveGameAssistDevice() error = %v", err)

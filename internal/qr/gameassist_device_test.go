@@ -29,6 +29,7 @@ func stubSyzsRegister(t *testing.T) func() []string {
 }
 
 func TestResolveGameAssistDeviceMintsAndRegistersOnSyzs(t *testing.T) {
+	stubMintPCQimei36(t)
 	recorded := stubSyzsRegister(t)
 
 	a, err := resolveGameAssistDevice(context.Background(), "", "", appstoreDialOptions{}, true, false)
@@ -49,9 +50,13 @@ func TestResolveGameAssistDeviceMintsAndRegistersOnSyzs(t *testing.T) {
 		t.Fatalf("registered = %v, want %s and %s", got, a.GUID, b.GUID)
 	}
 
-	// 更新已有账号时复用绑定设备标识，并为其重新拉起订阅。
+	if !IsPCAppstoreQimei36(a.Qimei36) || !IsPCAppstoreQimei36(b.Qimei36) {
+		t.Fatalf("expected PC 3000 minted qimei36, got %q and %q", a.Qimei36, b.Qimei36)
+	}
+
+	// 更新已有账号时复用合法 PC 型绑定设备标识，并为其重新拉起订阅。
 	const boundGUID = "aaaaaaaa000040008000000000000001"
-	const boundQimei = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	boundQimei := strings.Repeat("b", 24) + "3000" + strings.Repeat("b", 8)
 	reused, err := resolveGameAssistDevice(context.Background(), boundGUID, boundQimei, appstoreDialOptions{}, true, false)
 	if err != nil {
 		t.Fatal(err)
@@ -73,6 +78,7 @@ func TestResolveGameAssistDeviceMintsAndRegistersOnSyzs(t *testing.T) {
 }
 
 func TestGameAssistSessionKeepsNumericStateAndDeviceGUID(t *testing.T) {
+	stubMintPCQimei36(t)
 	recorded := stubSyzsRegister(t)
 	c := NewClientWithTransport(1e9, roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`<img src="/connect/qrcode/test-only">`))}, nil

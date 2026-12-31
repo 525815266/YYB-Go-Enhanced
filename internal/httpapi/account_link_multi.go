@@ -24,6 +24,11 @@ func (a *App) confirmMultiAccountLinkQR(w http.ResponseWriter, r *http.Request, 
 	}
 	result, err := a.getLoginBufferWithRetry(r.Context(), login)
 	if err != nil {
+		// 终止性回调拒绝与单渠道路径保持一致：立即释放本次未用设备订阅，
+		// 同时保留会话用于重复确认时返回缓存的 422（不重放一次性 code）。
+		if isTerminalCallbackError(err) {
+			a.retireCallbackFailedQRSession(login)
+		}
 		writeBufferError(w, err, login.ProxyIn.ScanOnly)
 		return
 	}

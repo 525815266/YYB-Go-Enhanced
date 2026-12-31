@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -47,10 +48,28 @@ func writeCallbackError(w http.ResponseWriter, err error) bool {
 	}
 	var gaCallback *gameassist.CallbackError
 	if errors.As(err, &gaCallback) {
+		hint := ""
+		switch gaCallback.Code {
+		case -105:
+			hint = "（账号存在登录风险，需先用官方客户端确认账号状态）"
+		case -107:
+			hint = "（设备标识校验未通过或未授权）"
+		case -109:
+			hint = "（参数校验未通过）"
+		}
+		msg := fmt.Sprintf("手游助手授权回调被拒绝（HTTP %d", gaCallback.Status)
+		if gaCallback.Code != 0 {
+			msg += fmt.Sprintf("，code=%d", gaCallback.Code)
+		}
+		msg += "）" + hint + "，账号未保存（请重新扫码）"
+		data := map[string]any{"stage": "gameassist_oauth_callback", "retryable": false, "upstream_http_status": gaCallback.Status, "upstream_code": gaCallback.Code}
+		if gaCallback.Reason != "" {
+			data["upstream_reason"] = gaCallback.Reason
+		}
 		writeRawJSON(w, http.StatusUnprocessableEntity, apiEnvelope{
 			Code: http.StatusUnprocessableEntity,
-			Msg:  "手游助手授权回调被拒绝，账号未保存（请重新扫码）",
-			Data: map[string]any{"stage": "gameassist_oauth_callback", "retryable": false, "upstream_http_status": gaCallback.Status, "upstream_code": gaCallback.Code},
+			Msg:  msg,
+			Data: data,
 		})
 		return true
 	}
@@ -58,7 +77,7 @@ func writeCallbackError(w http.ResponseWriter, err error) bool {
 	if errors.As(err, &gaRejected) {
 		writeRawJSON(w, http.StatusUnprocessableEntity, apiEnvelope{
 			Code: http.StatusUnprocessableEntity,
-			Msg:  "手游助手授权换票被拒绝，账号未保存（请重新扫码）",
+			Msg:  fmt.Sprintf("手游助手授权换票被拒绝（code=%d），账号未保存（请重新扫码）", gaRejected.Code),
 			Data: map[string]any{"stage": "gameassist_oauth_callback", "retryable": false, "upstream_code": gaRejected.Code},
 		})
 		return true

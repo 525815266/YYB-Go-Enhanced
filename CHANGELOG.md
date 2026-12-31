@@ -4,6 +4,12 @@
 
 ## Unreleased
 
+- 修复手游助手（`gameassist`）扫码确认报 `手游助手授权回调被拒绝，账号未保存（请重新扫码）`（上游 `syzs_oauth` HTTP 403 等拒绝）的问题：
+  - 手游助手新会话 `qimei36` 不再使用 `randomHex(18)` 随机伪值，改为与绑定 `guid` 通过 `snowflake cpt=1` 实签的 PC `3000` 型 `qimei36`（已有合法 PC 型绑定值或 `YYB_APPSTORE_QIMEI36` 配置时复用），签发出错时明确报错、不回退伪值；
+  - 回调 Cookie 与请求头对齐官方 6.10.7110.598 HAR：补齐 `yybClient-id`、`_qimei_uuid42`/`_qimei_fingerprint`/`_qimei_h38`、`nutty_uuid`、`pgv_pvid`、`appid`、`login_from`/`login_method`、`channel`/`androws_version` 等整套 `.qq.com` 设备 Cookie（预置进会话 CookieJar 并在 Jar 已带时避免重复发送），`qrconnect` 携带 `Referer: https://pc.syzs.qq.com/`，回调补齐 `Sec-Fetch-*`（`iframe`/`navigate`/`same-site`）与 `sec-ch-*` 头，UA 与 `androws_version` 统一为 `6.10.7110.598`；
+  - 服务端日志新增脱敏的 `gameassist-callback:` 拒绝记录（只含 HTTP 状态码、业务码与 `RC_` 枚举码，不含响应正文、Cookie 或一次性 `code`）；422 返回文案直接带上上游 `HTTP` 状态与 `code` 并区分 `-105` 登录风险 / `-107` 设备校验 / `-109` 参数错误；
+  - 修复多渠道授权链接（`AllowMultiChannel`）在终止性回调失败后未退休会话、未释放未用设备订阅的问题；`PollQRCode` 对缓存的手游助手等终止性 `authError` 直接返回，不再对已清空 `code` 的死会话继续长轮询微信。
+
 - 修复路由器/AdGuard Home 广告过滤规则（如 `||snowflake.qq.com^`）把 `snowflake.qq.com` 解析为 `0.0.0.0`/`::` 导致应用宝扫码报 `签发应用宝设备 qimei36 失败 ... dial tcp 0.0.0.0:443: connect: connection refused` 的问题：
   - 新增 `internal/doh` DoH 回退拨号器：本地 DNS 查询失败、返回 `0.0.0.0/8`（含 `0.0.0.1`）、`::`、`198.18.0.0/15` 或直连系统 IP 失败时，自动通过 HTTPS DoH（默认阿里 DNS 与腾讯 DNSPod）解析真实 IPv4 后直连，TLS SNI/证书校验与 HTTP `Host` 保持原域名；
   - `qimei36` 签发客户端（显式代理与直连/环境代理路径）及直连 `NewHTTPTransport`、默认 `NewLoginBufferClient` 均启用该回退；显式代理出口不变，不绕过账号代理直连目标站；

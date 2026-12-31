@@ -308,6 +308,9 @@ func (c *Client) CreateSessionForProductWithDevice(ctx context.Context, product,
 	if err != nil {
 		return nil, err
 	}
+	if gameassistProduct {
+		seedGameAssistDeviceCookies(jar, device.GUID, device.Qimei36)
+	}
 	hc := &http.Client{Timeout: c.timeout, Jar: jar, Transport: c.transport}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, oauth, nil)
 	if err != nil {
@@ -319,6 +322,8 @@ func (c *Client) CreateSessionForProductWithDevice(ctx context.Context, product,
 	}
 	if gameassistProduct {
 		req.Header.Set("User-Agent", gameassist.CefViewUserAgent)
+		req.Header.Set("Referer", gameassist.QRReferer)
+		req.Header.Set("Accept", gameassist.BrowserAccept)
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
@@ -399,9 +404,10 @@ func (c *Client) PollQRCode(ctx context.Context, sess *Session) (PollResult, err
 	if sess.LoginBuffer != "" {
 		return PollResult{Status: "confirmed"}, nil
 	}
-	var callback *AppstoreCallbackError
-	if errors.As(sess.authError, &callback) {
-		return PollResult{}, callback
+	// 已发生终止性换票失败（应用宝或手游助手等）时直接返回缓存错误，
+	// 不再对已清空一次性 code 的会话继续长轮询微信。
+	if sess.authError != nil {
+		return PollResult{}, sess.authError
 	}
 	if sess.AuthorizeCode != "" || sess.Credentials != nil {
 		code := 405
