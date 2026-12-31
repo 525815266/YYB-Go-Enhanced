@@ -230,6 +230,35 @@ YYB_APPSTORE_PING_TIMEOUT=15s
 
 > 当 `YYB_APPSTORE_QIMEI36` 填错格式时，服务端会记录一次告警日志并忽略该覆盖值。
 
+## DNS 污染与广告过滤回退（DoH）
+
+部分路由器/NAS 上的 AdGuard Home 或广告过滤规则会拦截腾讯灯塔/设备指纹域名（例如 AdGuard SDNS Filter 中的 `||snowflake.qq.com^`）以及 QQ 浏览器换票域名 `kde.qq.com`，把域名解析成 `0.0.0.0`、`0.0.0.1` 或 `::`，导致应用宝扫码在生成二维码前报错：
+
+```text
+签发应用宝设备身份失败: 签发应用宝设备 qimei36 失败: Post "https://snowflake.qq.com/ola/v2": dial tcp 0.0.0.0:443: connect: connection refused
+```
+
+服务默认开启 DoH 回退（覆盖 `qimei36` 签发客户端以及直连 `NewHTTPTransport` / `NewLoginBufferClient`）：
+
+- 优先使用系统/本地 DNS（尊重 `YYB_DNS_SERVERS` 与 `/etc/hosts`），正常解析结果直接直连，不额外发起 DoH 请求；
+- 当本地 DNS 查询失败、返回 `0.0.0.0/8`（含 `0.0.0.0`、`0.0.0.1`）、`::`、`198.18.0.0/15`（fake-IP）等不可用地址，或直连系统返回的 IP 失败时，自动通过 HTTPS DoH（默认阿里 DNS `https://dns.alidns.com/resolve`、腾讯 DNSPod `https://doh.pub/dns-query`）查询真实 IPv4 并直连；
+- 直连时 TLS SNI、证书域名校验与 HTTP `Host` 仍保持原域名不变；配置了账号代理或 `HTTPS_PROXY` 时不会绕过代理直连目标站（只回退解析代理服务器自身地址）；
+- 回退发生时日志记录一次（按域名每小时去重）`yyb-doh: <域名> 本地 DNS 异常...已通过 DoH 回退解析...`。
+
+```dotenv
+# 默认 on；设为 off/0/false/no 可关闭 DoH 回退恢复纯系统 DNS 行为
+YYB_DOH_FALLBACK=on
+# 可选：自定义 DoH JSON 端点（需支持 ?name=<域名>&type=A 并返回 application/dns-json）
+# YYB_DOH_ENDPOINTS=https://dns.alidns.com/resolve,https://doh.pub/dns-query
+```
+
+如果希望在路由器层面根治（同时让局域网其他设备访问这些域名不被误伤），可在路由器 AdGuard Home 的「过滤器 → 自定义规则」中加入白名单规则并清除 DNS 缓存：
+
+```text
+@@||snowflake.qq.com^
+@@||kde.qq.com^
+```
+
 ## 对外接口跨域配置（#213）
 
 默认关闭跨域（保持同源策略）。如需在第三方前端网页（如 Vue）中直接调用 `/wx/*`、`/wxapp/*`、`/health` 等对外接口，可通过以下环境变量按需开启：

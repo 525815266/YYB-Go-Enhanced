@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"yyb_go/internal/doh"
 )
 
 func forceIPv4Enabled() bool {
@@ -74,16 +76,24 @@ func NewHTTPTransport(proxyValue string, fallbackDirect bool) (*http.Transport, 
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	if proxy == nil {
+		// 直连传输统一挂载 DoH 回退：仅在本地 DNS 返回污染占位地址（如路由器
+		// AdGuard 把 snowflake.qq.com / kde.qq.com 解析为 0.0.0.0、0.0.0.1）或直连失败时触发。
+		dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+		baseDial := transport.DialContext
+		if baseDial == nil {
+			baseDial = dialer.DialContext
+		}
 		if forceIPv4Enabled() {
-			dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
-			transport.DialContext = func(ctx context.Context, _ string, address string) (net.Conn, error) {
+			inner := baseDial
+			baseDial = func(ctx context.Context, _ string, address string) (net.Conn, error) {
 				network := "tcp4"
 				if host, _, splitErr := net.SplitHostPort(address); splitErr == nil {
 					network = dialNetworkForHost(host)
 				}
-				return dialer.DialContext(ctx, network, address)
+				return inner(ctx, network, address)
 			}
 		}
+		transport.DialContext = doh.WrapDialContext(baseDial)
 		return transport, nil
 	}
 	transport.DialContext = func(ctx context.Context, _ string, address string) (net.Conn, error) {

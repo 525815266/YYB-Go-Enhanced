@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"yyb_go/internal/doh"
 	"yyb_go/internal/pcmgr"
 	"yyb_go/internal/qbbrowser"
 )
@@ -222,7 +223,8 @@ type LoginBufferClient struct {
 }
 
 func NewLoginBufferClient(timeout time.Duration) *LoginBufferClient {
-	return NewLoginBufferClientWithHTTPClient(&http.Client{Timeout: timeout}, timeout)
+	// 保留环境代理配置的同时启用 DNS 污染时的 DoH 回退（覆盖 kde.qq.com 等被广告规则拦截的网关）。
+	return NewLoginBufferClientWithHTTPClient(&http.Client{Timeout: timeout, Transport: doh.WrapTransport(nil)}, timeout)
 }
 
 func NewLoginBufferClientWithHTTPClient(httpClient *http.Client, timeout time.Duration) *LoginBufferClient {

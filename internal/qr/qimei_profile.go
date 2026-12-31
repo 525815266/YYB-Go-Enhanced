@@ -62,6 +62,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"yyb_go/internal/doh"
 )
 
 // ---------------------------------------------------------------------------
@@ -449,6 +451,9 @@ func MintPCQimei36(ctx context.Context, guid string, client *http.Client) (*apps
 	if len(guid) != 32 {
 		return nil, fmt.Errorf("签发 qimei36 需要 32 位设备 guid，实为 %d 位", len(guid))
 	}
+	if client == nil {
+		client = defaultQimeiHTTPClient
+	}
 	var lastErr error
 	for attempt := 1; attempt <= 3; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -492,29 +497,31 @@ func mintPCQimei36Once(ctx context.Context, guid string, client *http.Client) (*
 }
 
 // qimeiProxyHTTPClient 按账号代理配置构造签发请求使用的 HTTP 客户端。
-// 支持 http/http-connect 与 socks5/socks5h；无代理时返回 nil（走默认传输）。
+// 支持 http/http-connect 与 socks5/socks5h；无代理时保留环境代理（HTTPS_PROXY 等）并走直连。
+// 两种路径都挂载 DoH 回退拨号：本地 DNS 被广告过滤/劫持把 snowflake.qq.com 解析为
+// 0.0.0.0、0.0.0.1、:: 等占位地址时，自动通过 HTTPS DoH 解析真实 IP 直连，保留 TLS SNI/Host 校验。
+// 显式配置代理时只回退解析代理服务器自身地址，目标站请求仍经代理出口发出。
 func qimeiProxyHTTPClient(proxyValue string, timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		timeout = appstoreRegisterTimeout
+	}
+	transport := doh.WrapTransport(http.DefaultTransport.(*http.Transport).Clone())
+	client := &http.Client{Timeout: timeout, Transport: transport}
+
 	proxyValue = strings.TrimSpace(proxyValue)
 	if proxyValue == "" {
-		return nil
+		return client
 	}
 	normalized, err := normalizeEnvSubscribeProxy(proxyValue)
 	if err != nil {
-		return nil
+		return client
 	}
 	normalized = strings.Replace(normalized, "http-connect://", "http://", 1)
 	normalized = strings.Replace(normalized, "socks5h://", "socks5://", 1)
 	proxyURL, err := url.Parse(normalized)
 	if err != nil {
-		return nil
+		return client
 	}
-	if timeout <= 0 {
-		timeout = appstoreRegisterTimeout
-	}
-	return &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			Proxy: http.ProxyURL(proxyURL),
-		},
-	}
+	transport.Proxy = http.ProxyURL(proxyURL)
+	return client
 }

@@ -264,6 +264,9 @@ type qimeiResp struct {
 	Data string `json:"data"`
 }
 
+// defaultQimeiHTTPClient 供未显式传入 client 的签发调用复用，带连接池与 DoH 回退拨号。
+var defaultQimeiHTTPClient = qimeiProxyHTTPClient("", 15*time.Second)
+
 // doQimeiCpt1 posts the request and decrypts the server response with our l2 key.
 func doQimeiCpt1(ctx context.Context, r *qimeiMintResult, client *http.Client) (*qimeiResp, []byte, error) {
 	payload, err := json.Marshal(r.Body)
@@ -279,7 +282,7 @@ func doQimeiCpt1(ctx context.Context, r *qimeiMintResult, client *http.Client) (
 	req.Header.Set("Connection", "Keep-Alive")
 	req.Header.Set("Cache-Control", "no-cache")
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = defaultQimeiHTTPClient
 	}
 	resp, err := client.Do(req)
 	if err != nil {

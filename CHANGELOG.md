@@ -2,6 +2,13 @@
 
 本项目按实际提交时间记录主要功能变化，便于部署后确认版本内容。
 
+## Unreleased
+
+- 修复路由器/AdGuard Home 广告过滤规则（如 `||snowflake.qq.com^`）把 `snowflake.qq.com` 解析为 `0.0.0.0`/`::` 导致应用宝扫码报 `签发应用宝设备 qimei36 失败 ... dial tcp 0.0.0.0:443: connect: connection refused` 的问题：
+  - 新增 `internal/doh` DoH 回退拨号器：本地 DNS 查询失败、返回 `0.0.0.0/8`（含 `0.0.0.1`）、`::`、`198.18.0.0/15` 或直连系统 IP 失败时，自动通过 HTTPS DoH（默认阿里 DNS 与腾讯 DNSPod）解析真实 IPv4 后直连，TLS SNI/证书校验与 HTTP `Host` 保持原域名；
+  - `qimei36` 签发客户端（显式代理与直连/环境代理路径）及直连 `NewHTTPTransport`、默认 `NewLoginBufferClient` 均启用该回退；显式代理出口不变，不绕过账号代理直连目标站；
+  - 同时覆盖 QQ 浏览器 `kde.qq.com` 换 `login_buffer` 被同一广告过滤规则拦截的场景；支持 `YYB_DOH_FALLBACK`（默认 `on`）与 `YYB_DOH_ENDPOINTS` 覆盖。
+
 ## v0.3.30 - 2026-12-29
 
 - 修复 #205 反馈的失效账号删除问题。手动标记失效并完成面板清理后会移除旧任务关联。删除时先核对专属任务的账号标记，跳过已不存在或已被其他任务复用的编号。青龙返回 HTTP 200 时也会校验业务状态。
