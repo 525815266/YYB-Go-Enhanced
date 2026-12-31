@@ -2,18 +2,47 @@
 
 本项目按实际提交时间记录主要功能变化，便于部署后确认版本内容。
 
-## Unreleased
+## v0.3.31 - 2026-12-31
 
-- 修复手游助手（`gameassist`）扫码确认报 `手游助手授权回调被拒绝，账号未保存（请重新扫码）`（上游 `syzs_oauth` HTTP 403 等拒绝）的问题：
-  - 手游助手新会话 `qimei36` 不再使用 `randomHex(18)` 随机伪值，改为与绑定 `guid` 通过 `snowflake cpt=1` 实签的 PC `3000` 型 `qimei36`（已有合法 PC 型绑定值或 `YYB_APPSTORE_QIMEI36` 配置时复用），签发出错时明确报错、不回退伪值；
-  - 回调 Cookie 与请求头对齐官方 6.10.7110.598 HAR：补齐 `yybClient-id`、`_qimei_uuid42`/`_qimei_fingerprint`/`_qimei_h38`、`nutty_uuid`、`pgv_pvid`、`appid`、`login_from`/`login_method`、`channel`/`androws_version` 等整套 `.qq.com` 设备 Cookie（预置进会话 CookieJar 并在 Jar 已带时避免重复发送），`qrconnect` 携带 `Referer: https://pc.syzs.qq.com/`，回调补齐 `Sec-Fetch-*`（`iframe`/`navigate`/`same-site`）与 `sec-ch-*` 头，UA 与 `androws_version` 统一为 `6.10.7110.598`；
-  - 服务端日志新增脱敏的 `gameassist-callback:` 拒绝记录（只含 HTTP 状态码、业务码与 `RC_` 枚举码，不含响应正文、Cookie 或一次性 `code`）；422 返回文案直接带上上游 `HTTP` 状态与 `code` 并区分 `-105` 登录风险 / `-107` 设备校验 / `-109` 参数错误；
-  - 修复多渠道授权链接（`AllowMultiChannel`）在终止性回调失败后未退休会话、未释放未用设备订阅的问题；`PollQRCode` 对缓存的手游助手等终止性 `authError` 直接返回，不再对已清空 `code` 的死会话继续长轮询微信。
+**本版重点：** 恢复手游助手（`gameassist`）微信扫码回调入库，修复在路由器 / NAS 广告过滤或 DNS 劫持下应用宝设备 `qimei36` 签发、QQ 浏览器换票报 `dial tcp 0.0.0.0:443` 失败的问题，并收敛扫码终止失败后的会话与订阅清理及报错可读性。
 
-- 修复路由器/AdGuard Home 广告过滤规则（如 `||snowflake.qq.com^`）把 `snowflake.qq.com` 解析为 `0.0.0.0`/`::` 导致应用宝扫码报 `签发应用宝设备 qimei36 失败 ... dial tcp 0.0.0.0:443: connect: connection refused` 的问题：
-  - 新增 `internal/doh` DoH 回退拨号器：本地 DNS 查询失败、返回 `0.0.0.0/8`（含 `0.0.0.1`）、`::`、`198.18.0.0/15` 或直连系统 IP 失败时，自动通过 HTTPS DoH（默认阿里 DNS 与腾讯 DNSPod）解析真实 IPv4 后直连，TLS SNI/证书校验与 HTTP `Host` 保持原域名；
-  - `qimei36` 签发客户端（显式代理与直连/环境代理路径）及直连 `NewHTTPTransport`、默认 `NewLoginBufferClient` 均启用该回退；显式代理出口不变，不绕过账号代理直连目标站；
-  - 同时覆盖 QQ 浏览器 `kde.qq.com` 换 `login_buffer` 被同一广告过滤规则拦截的场景；支持 `YYB_DOH_FALLBACK`（默认 `on`）与 `YYB_DOH_ENDPOINTS` 覆盖。
+### 手游助手（GameAssist）扫码回调修复
+
+- 修复手游助手扫码确认报 `手游助手授权回调被拒绝，账号未保存（请重新扫码）`（上游 `syzs_oauth` HTTP 403 等拒绝）的问题（对应 #229 同类报错）：
+  - 原逻辑为会话生成 `randomHex(18)` 随机伪造 `qimei36` 且回调只携带少量 Cookie；`syzs_oauth` 现在校验真实绑定的 PC 设备标识与官方客户端 Cookie / 请求形态。
+  - **真实 PC `qimei36` 实签**：未绑定或绑定值非 PC 型时，通过 `snowflake cpt=1` 为当前会话 `guid` 实签 PC `3000` 型 `qimei36`（服务端按 `guid` 绑定落库）；已有合法 PC `3000` 绑定值且非旧共享拉黑值时复用，显式配置 `YYB_APPSTORE_QIMEI36` 时继续优先沿用。签发出错时明确报错，不再回退随机假值。
+  - **官方 6.10.7110.598 请求形态对齐**：新增 `gameassist.DeviceCookies`，按 `guid` 确定性派生辅助指纹 Cookie（`yybClient-id`、`nutty_uuid`、`_qimei_uuid42`、`_qimei_fingerprint`、`_qimei_h38`、`pgv_pvid`），连同 `appid`、`syzs_prefix`、`login_from=platform_login`、`login_method=fast_login`、`channel`、`androws_version` 等整套 `.qq.com` Cookie 预置进扫码会话 `CookieJar`，使 `qrconnect`、`syzs_oauth` 及后续 `.qq.com` 跳转统一携带；`Jar` 已有同名 Cookie 时不重复追加。
+  - **UA 与请求头**：`CefViewUserAgent` 与 `androws_version` 统一为 `6.10.7110.598`；`qrconnect` 携带官方来源 `Referer: https://pc.syzs.qq.com/`；`syzs_oauth` 回调对齐官方 CEF `iframe` 导航请求头（`Sec-Fetch-Dest: iframe`、`Sec-Fetch-Mode: navigate`、`Sec-Fetch-Site: same-site`、`Sec-Ch-Ua*`、`Upgrade-Insecure-Requests`、`Accept` / `Accept-Language`）。
+
+### DNS 污染与广告过滤自动回退（DoH）
+
+- 新增 `internal/doh` DoH 回退拨号器，修复路由器 AdGuard Home / SDNS 过滤规则（例如 `||snowflake.qq.com^`）把 `snowflake.qq.com` 解析成 `0.0.0.0`、`::`，导致应用宝扫码报 `签发应用宝设备 qimei36 失败 ... dial tcp 0.0.0.0:443: connect: connection refused` 的问题：
+  - 正常情况仍优先使用系统 DNS（尊重 `/etc/hosts` 与 `YYB_DNS_SERVERS`），健康解析结果直接直连，不额外发 DoH 请求。
+  - 当本地 DNS 查询失败、返回 `0.0.0.0/8`（含 `0.0.0.0`、`0.0.0.1`）、`::`、`198.18.0.0/15` fake-IP 等不可用地址，或直连系统返回的 IP 失败时，自动回退到 HTTPS DoH（默认阿里 DNS `https://dns.alidns.com/resolve` 与腾讯 DNSPod `https://doh.pub/dns-query`，带 TTL 缓存）查询真实 IPv4 后直连。
+  - 仅替换底层 TCP 拨号目标 IP，TLS SNI、证书域名校验与 HTTP `Host` 保持原域名；显式配置账号代理时不绕过代理直连目标站（只回退解析代理服务器自身地址）。
+  - 接入范围：`qimei36` 签发客户端（显式代理与默认/直连路径）、直连 `protocol.NewHTTPTransport`（覆盖扫码会话与 QQ 浏览器 `kde.qq.com` 换票）和默认 `NewLoginBufferClient`。`kde.qq.com` 同样被部分广告规则解析为 `0.0.0.0`，本版一并覆盖。
+  - 新增可选环境变量：`YYB_DOH_FALLBACK`（默认 `on`，设 `off`/`0`/`false`/`no` 关闭）、`YYB_DOH_ENDPOINTS`（自定义逗号分隔 DoH JSON 端点）。详见 `docs/configuration.md` 与 `.env.example`。
+
+### 失败会话清理、订阅回收与报错可读性
+
+- 多渠道授权链接（`AllowMultiChannel`）在终止性回调失败后现在会退休对应二维码会话并立即释放未使用的设备订阅，与单渠道路径保持一致（此前失败后废弃订阅会一直残留到 TTL 过期）；一次性 `code` 不会重放。
+- `PollQRCode` 对缓存的所有终止性 `authError`（含手游助手 `CallbackError` / `ExchangeRejectedError`）直接返回，不再在一次性 `code` 已清空后继续长轮询微信造成假死。
+- 手游助手 422 报错文案直接包含上游 `HTTP` 状态码与 `code`，并区分 `-105`（账号登录风险）、`-107`（设备校验未通过）、`-109`（参数错误）；服务端新增脱敏日志 `gameassist-callback:`，只记录 HTTP 状态、业务码与 `RC_` 枚举码，不输出响应正文、Cookie 或一次性 `code`。
+
+### 验证结果与已知边界
+
+- 自动化回归：`go test ./...`（16 个包）全部通过，新增 DoH 回退 / SNI 与 Host 保留 / 污染 DNS 下签发全链路、手游助手 Cookie 格式与防重 / 拒绝码日志脱敏、多渠道失败退休会话与防重放等测试。
+- FNOS 实网验证（`192.168.9.83`，网关 AdGuard Home 拦截 `snowflake.qq.com` 与 `kde.qq.com` 环境下）：
+  - 未改 hosts 的情况下，`qimei36` 通过 DoH 回退直连成功实签 PC `3000` 型标识且同 `guid` 重签稳定；应用宝与手游助手订阅登记均返回网关 `Ret=0`。
+  - QQ 浏览器经 DoH 回退完成 `kde.qq.com` 换票并成功入库；应用宝、QQ 浏览器、手游助手二维码生成与图片返回均正常。
+  - 手游助手真实微信扫码确认已成功入库：`alive`，`access_token` / `refresh_token` 与 `login_buffer` 齐备，绑定 `3000` 型 `qimei36`，期限来源为上游下发。
+- 已知边界（如实说明）：本版解决的是设备身份与请求形态导致的回调拒绝，**无法解除微信号自身的 `-105` 登录风控**（遇到 `-105` 请先用官方客户端确认账号状态并等待风控窗口过去）；路由器层面的根治（可选）是在 AdGuard Home 自定义规则中添加 `@@||snowflake.qq.com^` 与 `@@||kde.qq.com^` 并清除 DNS 缓存。
+
+### 升级与回滚说明
+
+- Docker 推荐镜像：`ghcr.io/525815266/yyb-go-enhanced:0.3.31`（也可使用 `latest`）。升级后重建容器即可，不要删除挂载的数据库与资源目录；升级后建议刷新扫码页面重新生成新二维码再扫。
+- 原生程序请优先下载对应平台的完整压缩包；仅替换独立二进制时会自动使用新版本内嵌资源目录（`v0.3.31`）。
+- 回滚：Docker 将镜像改回 `ghcr.io/525815266/yyb-go-enhanced:0.3.30` 后执行 `docker compose up -d` 即可；本版无数据库结构变更。
 
 ## v0.3.30 - 2026-12-29
 
