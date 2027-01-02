@@ -515,6 +515,7 @@ func (a *App) Handler() http.Handler {
 	protocolRoutes.Any("/wxapp/getCode", gin.WrapF(a.handleGetCode))
 	protocolRoutes.Any("/wxapp/getPhoneNumber", gin.WrapF(a.handleGetPhoneNumber))
 	protocolRoutes.Any("/wxapp/operateWxData", gin.WrapF(a.handleOperateWXData))
+	protocolRoutes.Any("/wxapp/getWeRunData", gin.WrapF(a.handleGetWeRunData))
 	protocolRoutes.Any("/wx/code", gin.WrapF(a.handleWXCodeAlias))
 	protocolRoutes.Any("/wx/h5code", gin.WrapF(a.handleH5Code))
 	protocolRoutes.Any("/wxapp/getH5Code", gin.WrapF(a.handleH5CodeAlias))
@@ -1098,6 +1099,17 @@ func (a *App) handleOperateWXData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.callWXApp(w, withWXOperation(r, eventlog.OpOperateWXData), true, a.invokeOperateWXData)
+}
+
+// handleGetWeRunData serves POST /wxapp/getWeRunData: wx.getWeRunData over the
+// account's own protocol session. The PC/WMPF session may answer -12000
+// "need confirm" for scope.werun; GetWeRunData completes the native
+// js-authorize/js-authorize-confirm exchange and retries once.
+func (a *App) handleGetWeRunData(w http.ResponseWriter, r *http.Request) {
+	if !acceptWXAppRoute(w, r, "/wxapp/getWeRunData") {
+		return
+	}
+	a.callWXApp(w, withWXOperation(r, eventlog.OpOperateWXData), false, a.invokeGetWeRunData)
 }
 
 func (a *App) handleWXEncryptKey(w http.ResponseWriter, r *http.Request) {
@@ -2299,6 +2311,10 @@ func (a *App) invokeGetPhoneNumber(ctx context.Context, acc *store.WechatAccount
 
 func (a *App) invokeOperateWXData(ctx context.Context, acc *store.WechatAccount, appID string, payload map[string]any, proxyValue string, fallbackDirect bool) (map[string]any, error) {
 	return a.pool.OperateWXData(ctx, acc.LoginBuffer, appID, payload, acc.ID, proxyValue, fallbackDirect, acc)
+}
+
+func (a *App) invokeGetWeRunData(ctx context.Context, acc *store.WechatAccount, appID string, _ map[string]any, proxyValue string, fallbackDirect bool) (map[string]any, error) {
+	return a.pool.GetWeRunData(ctx, acc.LoginBuffer, appID, acc.ID, proxyValue, fallbackDirect, acc)
 }
 
 func refreshOut(acc *store.WechatAccount, status string, refreshErr error) map[string]any {
